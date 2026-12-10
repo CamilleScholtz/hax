@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "harness.h"
+#include "item.h"
 #include "provider.h"
 #include "turn.h"
 
@@ -213,6 +214,29 @@ static void test_reasoning_before_text(void)
     EXPECT_STR_EQ(t.items[0].reasoning_text, "thinking...");
     EXPECT(t.items[1].kind == ITEM_ASSISTANT_MESSAGE);
     EXPECT_STR_EQ(t.items[1].text, "Here is the answer.");
+    turn_reset(&t);
+}
+
+/* Each reasoning item records the member its own deltas named, never an earlier item's. */
+static void test_reasoning_records_streamed_member(void)
+{
+    struct turn t;
+    turn_init(&t);
+    struct stream_event ev = {
+        .kind = EV_REASONING_DELTA,
+        .u.reasoning_delta = {.text = "first", .field = "reasoning"},
+    };
+    turn_consume(&t, &ev);
+    struct stream_event sealed = {.kind = EV_REASONING_ITEM, .u.reasoning_item = {.json = "[]"}};
+    turn_consume(&t, &sealed);
+    feed_reasoning(&t, "second");
+    feed_done(&t);
+
+    EXPECT(t.n_items == 2);
+    EXPECT_STR_EQ(t.items[0].reasoning_text, "first");
+    EXPECT_STR_EQ(t.items[0].reasoning_field, "reasoning");
+    EXPECT_STR_EQ(t.items[1].reasoning_text, "second");
+    EXPECT(t.items[1].reasoning_field == NULL);
     turn_reset(&t);
 }
 
@@ -493,6 +517,33 @@ static void test_reset_before_done_frees_partial_state(void)
     EXPECT(t.n_pending_calls == 0);
 }
 
+static void test_has_content(void)
+{
+    struct turn t;
+    turn_init(&t);
+    EXPECT(!turn_has_content(&t));
+    feed_reasoning(&t, "");
+    EXPECT(!turn_has_content(&t)); /* an empty delta carries nothing */
+    feed_reasoning(&t, "thinking");
+    EXPECT(turn_has_content(&t));
+    turn_reset(&t);
+
+    feed_tool_start(&t, "c1", "bash");
+    EXPECT(turn_has_content(&t)); /* a call still pending */
+    turn_reset(&t);
+
+    feed_text(&t, "partial");
+    EXPECT(turn_has_content(&t));
+    struct stream_event retry = {.kind = EV_RETRY};
+    turn_consume(&t, &retry);
+    EXPECT(!turn_has_content(&t)); /* the retry re-streams from scratch */
+
+    feed_text(&t, "answer");
+    feed_done(&t);
+    EXPECT(turn_has_content(&t)); /* flushed into an item */
+    turn_reset(&t);
+}
+
 int main(void)
 {
     test_empty_stream();
@@ -505,6 +556,7 @@ int main(void)
     test_tool_call_delta_unknown_id_ignored();
     test_reasoning_before_tool_call();
     test_reasoning_before_text();
+    test_reasoning_records_streamed_member();
     test_reasoning_only_turn();
     test_reasoning_state_only_deltas_ignored();
     test_reasoning_item_carries_delta_text();
@@ -521,5 +573,6 @@ int main(void)
     test_take_items_zeros_vector();
     test_reset_after_take_is_noop_for_items();
     test_reset_before_done_frees_partial_state();
+    test_has_content();
     T_REPORT();
 }

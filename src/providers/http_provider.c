@@ -11,6 +11,7 @@
 #include "config.h"
 #include "diag.h"
 #include "effort.h"
+#include "item.h"
 #include "model_meta.h"
 #include "provider.h"
 #include "xalloc.h"
@@ -24,6 +25,7 @@
 #include "providers/wire.h"
 #include "text/placeholder.h"
 #include "text/url.h"
+#include "transport/api_error.h"
 #include "transport/http.h"
 
 #define MESSAGES_DEFAULT_VERSION    "2023-06-01"
@@ -43,6 +45,20 @@ struct wire_rule {
     const struct wire *wire;
 };
 
+/* A thinking_mode value: a pinned Messages mode, or metadata-following with `mode` as the
+ * fallback for models the catalog lacks. */
+struct thinking_setting {
+    int follow_catalog;
+    enum anthropic_thinking_mode mode;
+};
+
+/* Whether every assistant message carries the replay member, empty when there is no reasoning. */
+enum reasoning_requirement {
+    REASONING_OPTIONAL,
+    REASONING_PER_MODEL, /* required where the catalog names the model's member */
+    REASONING_REQUIRED,
+};
+
 struct http_provider {
     struct provider base;
     char *base_url;
@@ -59,16 +75,19 @@ struct http_provider {
     char *version; /* anthropic-version; sent on Messages requests */
     int send_cache_key;
     int request_cost;
-    enum chat_cache_mode cache_mode;
+    enum chat_cache_mode cache_mode; /* chat only */
     char *cache_ttl;
-    char *reasoning_field;
-    int reasoning_field_pinned; /* configured explicitly; no catalog hint may override it */
+    /* The replay before per-model catalog hints, which yield only to a pinned (configured) one. */
+    struct chat_reasoning_replay reasoning_replay;
+    int reasoning_replay_pinned;
+    enum reasoning_requirement reasoning_required;
+    char *reasoning_field; /* owns reasoning_replay.field */
     enum chat_reasoning_format reasoning_format;
-    enum anthropic_thinking_mode default_thinking_mode;
+    struct thinking_setting thinking; /* the def's; providers.<id>.thinking_mode overrides */
     int strict_signatures;
-    int cache_default;    /* Messages cache_control default; chat uses cache_mode */
     char **extra_headers; /* "Name: value" templates; {session_id} expands per request */
     json_t *extra_body;
+    char **overflow_phrases;      /* NULL-terminated, or NULL */
     struct http_auth_source auth; /* zeroed ops: the api_key authenticates requests */
     /* A probe skipped on stale credentials, relaunched after the next authenticated stream. */
     int probe_deferred;
@@ -82,24 +101,58 @@ struct http_provider {
     http_parse_model_cb parse_model;
 };
 
+/* `out` is always set: an unset value is auto, and an unrecognized one is auto with -1. */
+static int thinking_setting_parse(const char *value, struct thinking_setting *out)
+{
+    *out = (struct thinking_setting){.follow_catalog = 1, .mode = ANTHROPIC_THINKING_BUDGET};
+    if (!value || !*value || strcasecmp(value, "auto") == 0)
+        return 0;
+    if (strcasecmp(value, "prefer-adaptive") == 0) {
+        out->mode = ANTHROPIC_THINKING_ADAPTIVE;
+        return 0;
+    }
+    int mode = anthropic_thinking_mode_parse(value);
+    if (mode < 0)
+        return -1;
+    *out = (struct thinking_setting){.mode = (enum anthropic_thinking_mode)mode};
+    return 0;
+}
+
+/* The configured thinking_mode when set and recognized, else the def's. */
+static struct thinking_setting effective_thinking(const struct http_provider *provider)
+{
+    const char *configured = config_scoped_str(provider->config_prefix, "thinking_mode");
+    struct thinking_setting setting;
+    if (configured && *configured && thinking_setting_parse(configured, &setting) == 0)
+        return setting;
+    return provider->thinking;
+}
+
 static enum anthropic_thinking_mode resolve_thinking_mode(const struct http_provider *provider,
-                                                          const char *effort)
+                                                          const char *model, const char *effort)
 {
     /* Messages has no "none" effort value: it means no reasoning, which is thinking off. */
     if (effort && strcmp(effort, "none") == 0)
         return ANTHROPIC_THINKING_OFF;
     const char *configured = config_scoped_str(provider->config_prefix, "thinking_mode");
-    if (configured && *configured) {
-        int parsed = anthropic_thinking_mode_parse(configured);
-        if (parsed >= 0)
-            return (enum anthropic_thinking_mode)parsed;
-        hax_warn("unknown thinking_mode '%s' (adaptive/budget/off) — using default", configured);
-    }
-    /* An effort reaches a request only when the model's metadata accepts it, and on Messages
-     * efforts steer adaptive thinking; a compat-safe budget default must not drop it. */
+    struct thinking_setting setting;
+    if (configured && *configured && thinking_setting_parse(configured, &setting) != 0)
+        hax_warn("unknown thinking_mode '%s' (auto/prefer-adaptive/adaptive/budget/off) — "
+                 "using default",
+                 configured);
+    setting = effective_thinking(provider);
+    if (!setting.follow_catalog)
+        return setting.mode;
+    /* Listed effort levels mean the model steers thinking by effort, which Messages spells as
+     * adaptive; a settled ladder without them is a budget-only model, which rejects adaptive
+     * even when an effort accepted before the metadata landed is still selected. */
+    struct effort_set levels;
+    if (model_meta_efforts(&provider->base, model, &levels))
+        return levels.count > 0 ? ANTHROPIC_THINKING_ADAPTIVE : ANTHROPIC_THINKING_BUDGET;
+    /* Unsettled: a selected effort still needs adaptive thinking to be expressed. */
     if (effort && *effort)
         return ANTHROPIC_THINKING_ADAPTIVE;
-    return provider->default_thinking_mode;
+    return setting.mode;
 }
 
 int http_provider_max_tokens(struct provider *base, const char *model)
@@ -185,7 +238,10 @@ struct http_stream {
     const char *session_id;  /* the request's affinity id, never NULL */
     struct chat_cache_plan cache;
     union wire_events events;
-    int auth_retried; /* per-stream guard for the auth source's unauthorized recovery */
+    long output_cap;    /* the output cap the request carries, or 0 */
+    int auth_retried;   /* per-stream guard for the auth source's unauthorized recovery */
+    stream_cb callback; /* the caller's; receives errors classified */
+    void *callback_user;
 };
 
 static char **stream_build_headers(void *ctx)
@@ -237,6 +293,40 @@ static const struct stream_usage *stream_parser_usage(void *ctx)
     return stream->wire->events_usage(&stream->events);
 }
 
+/* Rejections from the transport and failures inside the stream both pass here. What the wording
+ * means is provider policy, which the wires and the transport do not carry. */
+static int classify_stream_error(const struct stream_event *event, void *user)
+{
+    struct http_stream *stream = user;
+    if (event->kind != EV_ERROR)
+        return stream->callback(event, stream->callback_user);
+
+    struct stream_event classified = *event;
+    classified.u.error.kind =
+        api_error_classify(event->u.error.http_status, event->u.error.code, event->u.error.detail,
+                           (const char *const *)stream->provider->overflow_phrases);
+    /* Servers report a full window and an output cap with the same stop reason, so only a reply
+     * that ended exactly at the cap sent surely stopped at it; one past it shows another cap was
+     * enforced. If the window ran out on that same token, the reply would still stop at the cap
+     * after shortening. */
+    const struct stream_usage *usage = event->u.error.usage;
+    if (classified.u.error.kind == API_ERROR_LENGTH_LIMIT && stream->output_cap > 0 && usage &&
+        usage->output_tokens == stream->output_cap)
+        classified.u.error.kind = API_ERROR_OUTPUT_CAP;
+    return stream->callback(&classified, stream->callback_user);
+}
+
+/* extra_body overrides the cap hax built; a value of 0 or less sets no cap. */
+static long request_output_cap(const struct wire *wire, const json_t *extra_body, long built)
+{
+    for (const char *const *member = wire->output_cap_members; *member; member++) {
+        json_t *value = json_object_get(extra_body, *member);
+        if (json_is_integer(value))
+            return json_integer_value(value) > 0 ? (long)json_integer_value(value) : 0;
+    }
+    return built;
+}
+
 static int stream_auth_recover(void *ctx, long http_status, http_tick_cb tick, void *tick_user)
 {
     struct http_stream *stream = ctx;
@@ -254,9 +344,6 @@ static char *stream_auth_error_message(void *ctx, long http_status, const char *
     return stream->provider->auth.ops->unauthorized_message(stream->provider->auth.state);
 }
 
-/* How long a request may wait on the in-flight snapshot fetch for its wire hint. */
-#define WIRE_HINT_FETCH_WAIT_MS 5000
-
 /* The wire `model` speaks: the first matching model_apis rule, else the catalog hint on a
  * catalog-routed provider, else the provider default. NULL means the catalog knows the model
  * needs a protocol hax does not implement; the caller reports it instead of guessing. */
@@ -270,31 +357,45 @@ static const struct wire *resolve_model_wire(struct http_provider *provider, con
         const char *provider_id = provider_stable_id(&provider->base);
         struct catalog_entry entry;
         catalog_lookup(provider_id, provider->catalog_id, model, &entry);
-        if (!entry.api && provider->catalog_id) {
-            /* A fresh install may still be fetching the snapshot, and guessing here would
-             * speak the wrong protocol to the model: wait, bounded, and look again. A fetch
-             * outliving the wait keeps running so later requests can route by it. */
-            catalog_wait(WIRE_HINT_FETCH_WAIT_MS);
-            catalog_lookup(provider_id, provider->catalog_id, model, &entry);
-        }
         if (entry.api)
             return wire_find(entry.api);
     }
     return provider->wire;
 }
 
-/* The member `model`'s reasoning replays under: an explicit reasoning_roundtrip pins one for
- * every model, else the catalog's per-model hint, else the def default. The result is
- * borrowed from static storage or from the provider, so it outlives the request. */
-static const char *resolve_model_reasoning_field(const struct http_provider *provider,
-                                                 const char *model)
+/* Precedence: a pinned setting, the catalog's per-model hint, the def default, then each item's
+ * recorded member. The field is borrowed from static storage or the provider.
+ *
+ * Unless configured otherwise, a hint naming the member also makes it required. Such a model's
+ * chat template renders an empty member exactly like a missing one, so the empty member costs
+ * nothing, while some of these endpoints reject a tool loop whose messages lack it. */
+static struct chat_reasoning_replay
+resolve_model_reasoning_replay(const struct http_provider *provider, const char *model)
 {
-    if (provider->reasoning_field_pinned)
-        return provider->reasoning_field;
-
+    struct chat_reasoning_replay replay = provider->reasoning_replay;
     struct catalog_entry entry;
     catalog_lookup(provider_stable_id(&provider->base), provider->catalog_id, model, &entry);
-    return entry.interleaved_field ? entry.interleaved_field : provider->reasoning_field;
+    if (!provider->reasoning_replay_pinned) {
+        /* A per-model hint against replay cannot waive what the endpoint requires. */
+        if (entry.interleaved_field)
+            replay = (struct chat_reasoning_replay){.mode = CHAT_REPLAY_FIELD,
+                                                    .field = entry.interleaved_field};
+        else if (entry.interleaved_declared && provider->reasoning_required != REASONING_REQUIRED)
+            replay = (struct chat_reasoning_replay){.mode = CHAT_REPLAY_OFF};
+    }
+    replay.required =
+        provider->reasoning_required == REASONING_REQUIRED ||
+        (provider->reasoning_required == REASONING_PER_MODEL && entry.interleaved_field != NULL);
+    return replay;
+}
+
+/* Whether a request consults metadata before it is sent: wire routing on a catalog-routed
+ * provider, cache planning on chat, thinking mode on Messages. A pure Responses provider
+ * consults none. */
+static int request_reads_metadata(const struct http_provider *provider)
+{
+    return provider->catalog_wires || provider->n_wire_rules > 0 ||
+           provider->wire != &WIRE_OPENAI_RESPONSES;
 }
 
 static int http_provider_stream(struct provider *base, const struct context *context,
@@ -302,6 +403,10 @@ static int http_provider_stream(struct provider *base, const struct context *con
                                 http_tick_cb tick, void *tick_user)
 {
     struct http_provider *provider = (struct http_provider *)base;
+    /* Bounded: a router-autoload probe can take minutes, and the request waits for that model
+     * anyway. */
+    if (request_reads_metadata(provider))
+        model_meta_wait_ms(base, MODEL_META_WAIT_MS, NULL, NULL);
     const struct wire *wire = resolve_model_wire(provider, model);
     if (!wire) {
         char *message = xasprintf("model %s needs a protocol hax does not support", model);
@@ -341,28 +446,26 @@ static int http_provider_stream(struct provider *base, const struct context *con
     };
 
     if (wire == &WIRE_ANTHROPIC_MESSAGES) {
-        opts.cache_markers =
-            config_scoped_bool_or(provider->config_prefix, "cache", provider->cache_default);
+        /* Messages endpoints cache only at explicit breakpoints, so only a configured off
+         * omits them. */
+        opts.cache_markers = config_scoped_bool_or(provider->config_prefix, "cache", 1);
         opts.max_tokens = http_provider_max_tokens(base, model);
-        opts.thinking_mode = resolve_thinking_mode(provider, context->effort);
+        opts.thinking_mode = resolve_thinking_mode(provider, model, context->effort);
         opts.thinking_budget = config_scoped_int(provider->config_prefix, "thinking_budget");
         opts.show_reasoning = config_bool("show_reasoning");
         opts.allow_empty_signature = !provider->strict_signatures;
     } else {
-        /* Cache planning depends on rates populated by the startup metadata probe. Bounded: a
-         * router-autoload probe can take minutes, while rate-reporting probes answer quickly,
-         * and the request itself waits for the model to load anyway. */
-        model_meta_wait_ms(base, MODEL_META_PROBE_WAIT_MS);
         struct catalog_entry rates;
         model_meta_rates(base, model, &rates);
         stream.cache = chat_plan_cache(&rates, provider->cache_mode, provider->cache_ttl);
         opts.cache_markers = stream.cache.send_breakpoints;
         opts.session_cache_key = provider->send_cache_key ? stream.session_id : NULL;
-        opts.reasoning_field = resolve_model_reasoning_field(provider, model);
+        opts.reasoning_replay = resolve_model_reasoning_replay(provider, model);
         opts.reasoning_format = provider->reasoning_format;
         opts.request_cost = provider->request_cost;
     }
 
+    stream.output_cap = request_output_cap(wire, provider->extra_body, opts.max_tokens);
     char *body = wire_build_body(wire, context, provider_stable_id(base), model, &opts);
     if (!body)
         return -1;
@@ -386,7 +489,9 @@ static int http_provider_stream(struct provider *base, const struct context *con
         request.recover = stream_auth_recover;
         request.error_message = stream_auth_error_message;
     }
-    int result = stream_retry_run(&request, callback, callback_user, tick, tick_user);
+    stream.callback = callback;
+    stream.callback_user = callback_user;
+    int result = stream_retry_run(&request, classify_stream_error, &stream, tick, tick_user);
     free(endpoint);
     free(body);
     return result;
@@ -415,6 +520,7 @@ static void http_provider_destroy(struct provider *base)
     free(provider->reasoning_field);
     string_array_free(provider->extra_headers);
     json_decref(provider->extra_body);
+    string_array_free(provider->overflow_phrases);
     free(provider);
 }
 
@@ -451,12 +557,9 @@ static const struct wire *resolve_wire(const struct provider_def *def, const cha
 
 static enum chat_cache_mode resolve_cache_mode(const char *prefix, const char *def_default)
 {
-    /* Different fallbacks distinguish a parsed boolean from auto, unset, or invalid input. */
-    int with_false_fallback = config_scoped_bool_or(prefix, "cache", 0);
-    int with_true_fallback = config_scoped_bool_or(prefix, "cache", 1);
-
-    if (with_false_fallback == with_true_fallback)
-        return with_true_fallback ? CHAT_CACHE_ON : CHAT_CACHE_OFF;
+    int configured = config_scoped_tristate(prefix, "cache");
+    if (configured >= 0)
+        return configured ? CHAT_CACHE_ON : CHAT_CACHE_OFF;
     if (def_default && strcasecmp(def_default, "auto") == 0)
         return CHAT_CACHE_AUTO;
     if (def_default && strcasecmp(def_default, "on") == 0)
@@ -464,27 +567,57 @@ static enum chat_cache_mode resolve_cache_mode(const char *prefix, const char *d
     return CHAT_CACHE_OFF;
 }
 
-/* `*pinned` reports an explicit setting, including an "off" that must survive a catalog hint.
- * "auto" asks for the default resolution, like the other tri-state settings, rather than naming
- * a member; anything else is a member name. */
-static char *resolve_configured_reasoning_field(const char *prefix, const char *def_default,
-                                                int *pinned)
+/* An explicit setting pins the replay, so even "off" survives a catalog hint. "auto" and "on"
+ * (the default always replays) ask for default resolution; anything else names a member. */
+static void resolve_configured_reasoning_replay(struct http_provider *provider, const char *prefix,
+                                                const char *def_default)
 {
     const char *configured = config_scoped_str(prefix, "reasoning_roundtrip");
-    if (configured && strcmp(configured, "auto") == 0)
+    if (configured && (strcmp(configured, "auto") == 0 || strcmp(configured, "on") == 0 ||
+                       strcmp(configured, "1") == 0))
         configured = NULL;
 
-    const char *field = def_default;
-    *pinned = configured != NULL;
-    if (configured) {
-        if (!*configured || strcmp(configured, "off") == 0 || strcmp(configured, "0") == 0)
-            field = NULL;
-        else if (strcmp(configured, "on") == 0 || strcmp(configured, "1") == 0)
-            field = "reasoning_content";
-        else
-            field = configured;
+    provider->reasoning_replay_pinned = configured != NULL;
+    if (configured &&
+        (!*configured || strcmp(configured, "off") == 0 || strcmp(configured, "0") == 0)) {
+        provider->reasoning_replay = (struct chat_reasoning_replay){.mode = CHAT_REPLAY_OFF};
+        return;
     }
-    return field ? xstrdup(field) : NULL;
+    const char *field = configured ? configured : def_default;
+    if (!field) {
+        provider->reasoning_replay = (struct chat_reasoning_replay){.mode = CHAT_REPLAY_RECORDED};
+        return;
+    }
+    provider->reasoning_field = xstrdup(field);
+    provider->reasoning_replay = (struct chat_reasoning_replay){
+        .mode = CHAT_REPLAY_FIELD,
+        .field = provider->reasoning_field,
+    };
+}
+
+static enum reasoning_requirement resolve_reasoning_requirement(const char *prefix,
+                                                                int def_required)
+{
+    int configured = config_scoped_tristate(prefix, "reasoning_required");
+    if (configured >= 0)
+        return configured ? REASONING_REQUIRED : REASONING_OPTIONAL;
+    return def_required ? REASONING_REQUIRED : REASONING_PER_MODEL;
+}
+
+/* The required member can be sent only under a known name. A message without reasoning records
+ * none, so a recorded replay leaves the requirement unmet unless a catalog hint names it. */
+static void warn_unmet_reasoning_requirement(const struct http_provider *provider, const char *name)
+{
+    if (provider->reasoning_required != REASONING_REQUIRED)
+        return;
+    if (provider->reasoning_replay_pinned && provider->reasoning_replay.mode == CHAT_REPLAY_OFF)
+        hax_warn("provider '%s': reasoning_roundtrip is off, so the reasoning the endpoint "
+                 "requires is not sent",
+                 name);
+    else if (provider->reasoning_replay.mode == CHAT_REPLAY_RECORDED && !provider->catalog_id)
+        hax_warn("provider '%s': reasoning_required needs the reasoning field's name — set "
+                 "reasoning_roundtrip (e.g. reasoning_content) or catalog_id",
+                 name);
 }
 
 static size_t http_provider_list_efforts(struct provider *base, const char *const **efforts)
@@ -492,14 +625,13 @@ static size_t http_provider_list_efforts(struct provider *base, const char *cons
     struct http_provider *provider = (struct http_provider *)base;
     if (!provider->efforts || provider->n_efforts == 0)
         return 0;
-    /* Messages effort levels steer adaptive thinking; only an explicit budget/off pin rules
-     * that out — an unconfigured default upgrades per request when an effort is chosen, and
-     * an unrecognized value falls back to that default at request time. Only a pure Messages
-     * provider hides the ladder: on a mixed one, models routed to other wires still take it. */
+    /* A budget/off pin rules out the efforts that steer adaptive thinking; an unpinned mode
+     * upgrades when one is chosen. Only a pure Messages provider hides the ladder: on a mixed
+     * one, models routed to other wires still take it. */
     if (provider->wire == &WIRE_ANTHROPIC_MESSAGES && !provider->n_wire_rules &&
         !provider->catalog_wires) {
-        const char *mode = config_scoped_str(provider->config_prefix, "thinking_mode");
-        if (mode && (strcasecmp(mode, "budget") == 0 || strcasecmp(mode, "off") == 0))
+        struct thinking_setting setting = effective_thinking(provider);
+        if (!setting.follow_catalog && setting.mode != ANTHROPIC_THINKING_ADAPTIVE)
             return 0;
     }
     *efforts = provider->efforts;
@@ -693,16 +825,6 @@ static void resolve_wire_rules(struct http_provider *provider, const char *prefi
     free(key);
 }
 
-static char *resolve_catalog_id(const struct provider_def *def, const char *prefix)
-{
-    char *key = xasprintf("%s.catalog_id", prefix);
-    const char *configured = config_str(key);
-    free(key);
-    /* An explicit value wins, including an empty opt-out; only silence takes the def's. */
-    const char *catalog_id = configured ? (*configured ? configured : NULL) : def->catalog_id;
-    return catalog_id ? xstrdup(catalog_id) : NULL;
-}
-
 /* "openai" or "anthropic" to the enum; -1 for anything else (unset, "auto", a typo). */
 static int metadata_api_parse(const char *value)
 {
@@ -866,7 +988,8 @@ struct provider *http_provider_new(const struct provider_def *def)
         provider->api_key = api_key ? xstrdup(api_key) : NULL;
     }
     provider->name = xstrdup(resolve_display_name(def, prefix));
-    provider->catalog_id = resolve_catalog_id(def, prefix);
+    const char *catalog_id = provider_catalog_id(def);
+    provider->catalog_id = catalog_id ? xstrdup(catalog_id) : NULL;
     provider->wire = wire;
     provider->endpoint = xasprintf("%s%s", provider->base_url, provider->wire->path);
     /* On the OpenAI side any OpenAI-family wire carries the same Bearer scheme; only a Messages
@@ -883,7 +1006,7 @@ struct provider *http_provider_new(const struct provider_def *def)
      * silently send every model to the default wire. */
     if (provider->catalog_wires && !provider->catalog_id && provider->n_wire_rules == 0 &&
         !catalog_config_routes_models(name))
-        hax_warn("provider '%s': models route by catalog metadata, but catalog_id is empty",
+        hax_warn("provider '%s': models route by catalog metadata, but catalog_id is not set",
                  provider->name);
     /* Resolved regardless of the default wire: per-model rules can route to Messages. */
     const char *version = config_scoped_str(prefix, "version");
@@ -893,16 +1016,13 @@ struct provider *http_provider_new(const struct provider_def *def)
     provider->request_cost = config_scoped_bool_or(prefix, "request_cost", def->request_cost);
     provider->cache_mode = resolve_cache_mode(prefix, def->cache);
     provider->cache_ttl = xstrdup(provider_cache_ttl(prefix));
-    provider->reasoning_field = resolve_configured_reasoning_field(
-        prefix, def->reasoning_roundtrip, &provider->reasoning_field_pinned);
+    resolve_configured_reasoning_replay(provider, prefix, def->reasoning_roundtrip);
+    provider->reasoning_required = resolve_reasoning_requirement(prefix, def->reasoning_required);
+    warn_unmet_reasoning_requirement(provider, name);
     provider->reasoning_format = chat_reasoning_format_parse(
         config_scoped_str(prefix, "reasoning_format"),
         chat_reasoning_format_parse(def->reasoning_format, CHAT_REASONING_FLAT));
-    provider->cache_default = def->cache && strcasecmp(def->cache, "on") == 0;
-    int thinking_mode = anthropic_thinking_mode_parse(def->thinking_mode);
-    provider->default_thinking_mode = thinking_mode >= 0
-                                          ? (enum anthropic_thinking_mode)thinking_mode
-                                          : ANTHROPIC_THINKING_BUDGET;
+    thinking_setting_parse(def->thinking_mode, &provider->thinking);
     provider->strict_signatures = def->strict_signatures;
     /* The user's headers replace same-named def defaults, as extra_body members do. */
     char **def_headers = def_extra_headers(def);
@@ -921,6 +1041,7 @@ struct provider *http_provider_new(const struct provider_def *def)
             provider->extra_body = merged;
         }
     }
+    provider->overflow_phrases = provider_overflow_phrases(prefix);
 
     provider->length_hint = def->length_hint;
     /* Efforts are advisory offers narrowed by per-model metadata, so they default on; defs opt
@@ -947,6 +1068,7 @@ struct provider *http_provider_new(const struct provider_def *def)
         provider->base.probe_model = anthropic_probe_model;
     } else {
         provider->base.list_models = openai_list_models;
+        provider->base.probe_model = openai_probe_model;
     }
     /* Like parse_model (which only the def's own listing consults), the probe and listing hooks
      * refine the def's metadata dialect: a configured metadata_api that moves the provider to

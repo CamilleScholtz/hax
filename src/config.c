@@ -4,14 +4,11 @@
 #include <ctype.h>
 #include <errno.h>
 #include <jansson.h>
-#include <libgen.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <unistd.h>
-#include <sys/stat.h>
 
 #include "diag.h"
 #include "provider.h"
@@ -73,9 +70,13 @@ static const struct config_setting REGISTRY[] = {
      .choices = "auto|terminal", .example = "100", .kind = CONFIG_KIND_INT, .min = 20,
      .editable = 1},
     {.key = "notify", .env_var = "HAX_NOTIFY", .default_value = "auto",
-     .description = "Desktop-notification style: auto, bel, osc9, off "
-                    "(auto detects from the terminal)",
+     .description = "Call you back when work ends while you are away: auto rings the bell, osc9 "
+                    "sends a desktop notification, bel rings every time, off stays quiet",
      .choices = "auto|bel|osc9|off", .editable = 1},
+    {.key = "program_status", .env_var = "HAX_PROGRAM_STATUS", .default_value = "auto",
+     .description = "Tell the terminal whether hax is working, waiting, done, or failed (OSC "
+                    "7501); auto skips terminals that would print it",
+     .choices = CONFIG_CHOICES_TRISTATE, .editable = 1},
     {.key = "theme", .env_var = "HAX_THEME", .default_value = "auto",
      .description = "Color theme: auto, dark, light, ansi, off, or a name in themes",
      .choices = "auto|dark|light|ansi|off", .editable = 1},
@@ -92,16 +93,17 @@ static const struct config_setting REGISTRY[] = {
      .description = "Inhibit idle system sleep while a turn is running (display may still blank)",
      .choices = CONFIG_CHOICES_BOOL, .editable = 1},
     {.key = "compact.auto", .env_var = "HAX_COMPACT_AUTO", .default_value = "1",
-     .description = "Auto-summarize history when it nears the context window "
+     .description = "Auto-summarize the conversation when it nears the context window "
                     "(manual /compact still works)",
      .choices = CONFIG_CHOICES_BOOL, .editable = 1},
     {.key = "compact.threshold", .env_var = "HAX_COMPACT_THRESHOLD", .default_value = "85",
-     .description = "Auto-compact when context usage reaches this percent of the window",
+     .description = "Auto-compact when context usage reaches this percent of the window, or "
+                    "sooner to keep room for the summary",
      .kind = CONFIG_KIND_INT, .min = 1, .max = 100, .editable = 1},
-    {.key = "max_turns", .env_var = "HAX_MAX_TURNS", .default_value = "auto",
-     .description = "Model round-trips per user turn: interactive then pauses for confirmation, "
-                    "one-shot aborts; auto is unlimited interactively and 100 in one-shot",
-     .choices = "auto", .example = "25", .kind = CONFIG_KIND_INT, .editable = 1},
+    {.key = "max_turns", .env_var = "HAX_MAX_TURNS", .default_value = "0",
+     .description = "Model round-trips per user turn before interactive pauses for confirmation "
+                    "and one-shot aborts; 0 is unlimited",
+     .kind = CONFIG_KIND_INT, .editable = 1},
 
     /* model catalog */
     {.key = "catalog.url", .env_var = "HAX_CATALOG_URL",
@@ -184,8 +186,13 @@ static const struct config_setting REGISTRY[] = {
      .env_var = "HAX_OPENAI_REASONING_FORMAT",
      .description = "Reasoning request dialect: flat or nested", .choices = "flat|nested"},
     {.key = "providers.openai-compatible.reasoning_roundtrip",
-     .env_var = "HAX_REASONING_ROUNDTRIP", .keep_empty = 1,
-     .description = "Replay reasoning text to the model (off/on, or a field name)"},
+     .env_var = "HAX_OPENAI_REASONING_ROUNDTRIP", .keep_empty = 1,
+     .description = "Replay reasoning text to the model (auto, off, or a field name)"},
+    {.key = "providers.openai-compatible.reasoning_required",
+     .env_var = "HAX_OPENAI_REASONING_REQUIRED", .choices = CONFIG_CHOICES_TRISTATE,
+     .description = "Send the reasoning field on every assistant message, empty when there is "
+                    "none, for servers that reject tool calls without it; auto uses the provider "
+                    "default, else the model's catalog entry"},
     {.key = "providers.openai-compatible.send_cache_key", .env_var = "HAX_OPENAI_SEND_CACHE_KEY",
      .choices = CONFIG_CHOICES_TRISTATE,
      .description = "Send a stable prompt_cache_key (prefix-cache hint); auto uses the provider "
@@ -219,15 +226,17 @@ static const struct config_setting REGISTRY[] = {
      .kind = CONFIG_KIND_INT, .min = 1},
     {.key = "providers.anthropic-compatible.thinking_mode",
      .env_var = "HAX_ANTHROPIC_THINKING_MODE",
-     .description = "Thinking mode: adaptive, budget, or off",
-     .choices = "adaptive|budget|off"},
+     .description = "Thinking mode: auto follows model metadata, prefer-adaptive also assumes "
+                    "adaptive for unlisted models; adaptive, budget, and off pin",
+     .choices = "auto|prefer-adaptive|adaptive|budget|off"},
     {.key = "providers.anthropic-compatible.thinking_budget",
      .env_var = "HAX_ANTHROPIC_THINKING_BUDGET",
      .description = "Budget-mode thinking tokens (default: max_tokens - 1)",
      .kind = CONFIG_KIND_INT, .min = 1},
     {.key = "providers.anthropic-compatible.cache", .env_var = "HAX_ANTHROPIC_CACHE",
      .choices = CONFIG_CHOICES_TRISTATE,
-     .description = "Send prompt cache_control breakpoints; auto uses the provider default"},
+     .description = "Send prompt cache_control breakpoints; off only for endpoints that reject "
+                    "them"},
     {.key = "providers.anthropic-compatible.cache_ttl", .env_var = "HAX_ANTHROPIC_CACHE_TTL",
      .description = "Cache breakpoint TTL: 5m or 1h (default 1h, suiting an interactive agent's "
                     "pauses)",
@@ -240,7 +249,7 @@ static const struct config_setting REGISTRY[] = {
      .description = "Full llama-server base URL; overrides the port setting"},
     {.key = "providers.llamacpp.api_key", .env_var = "HAX_LLAMACPP_API_KEY", .secret = 1,
      .description = "Bearer token when llama-server runs with --api-key"},
-    {.key = "providers.llamacpp.port", .env_var = "HAX_LLAMACPP_PORT", .default_value = "8080",
+    {.key = "providers.llamacpp.port", .env_var = "HAX_LLAMACPP_PORT", .default_value = "9931",
      .description = "Port for the local llama-server (when base_url is unset)",
      .kind = CONFIG_KIND_INT, .min = 1, .max = 65535},
     {.key = "providers.mock.script", .env_var = "HAX_MOCK_SCRIPT",
@@ -776,6 +785,11 @@ int config_bool_or(const char *key, int default_value)
     return value < 0 ? !!default_value : value;
 }
 
+int config_tristate(const char *key)
+{
+    return parse_bool(resolve(key, 1));
+}
+
 const char *config_scoped_str(const char *prefix, const char *leaf)
 {
     if (!prefix)
@@ -792,6 +806,16 @@ int config_scoped_bool_or(const char *prefix, const char *leaf, int fallback)
         return fallback;
     char *key = xasprintf("%s.%s", prefix, leaf);
     int value = config_bool_or(key, fallback);
+    free(key);
+    return value;
+}
+
+int config_scoped_tristate(const char *prefix, const char *leaf)
+{
+    if (!prefix)
+        return -1;
+    char *key = xasprintf("%s.%s", prefix, leaf);
+    int value = config_tristate(key);
     free(key);
     return value;
 }
@@ -1179,55 +1203,13 @@ static void set_nested(json_t *root, const char *key, const char *value)
 
 static int write_json_atomic(const char *path, json_t *object)
 {
-    int result = -1;
-    int fd = -1;
-    FILE *file = NULL;
-    char *temp_path = NULL;
-
-    /* Renaming onto config.json would replace a symlink instead of updating its target. */
-    char *destination = fs_resolve_link_target(path);
-    if (!destination)
+    char *body = json_dumps(object, JSON_INDENT(2) | JSON_PRESERVE_ORDER);
+    if (!body)
         return -1;
-
-    char *directory = xstrdup(destination);
-    fs_mkdir_p(dirname(directory));
-    free(directory);
-
-    temp_path = xasprintf("%s.tmp.XXXXXX", destination);
-    fd = mkstemp(temp_path);
-    if (fd < 0)
-        goto out;
-
-    /* fchmod preserves the 0600 contract even under a restrictive process umask. */
-    if (fchmod(fd, 0600) != 0)
-        goto out;
-
-    file = fdopen(fd, "w");
-    if (!file)
-        goto out;
-    fd = -1;
-
-    if (json_dumpf(object, file, JSON_INDENT(2) | JSON_PRESERVE_ORDER) != 0)
-        goto out;
-    if (fclose(file) != 0) {
-        file = NULL;
-        goto out;
-    }
-    file = NULL;
-
-    if (rename(temp_path, destination) != 0)
-        goto out;
-    result = 0;
-
-out:
-    if (file)
-        fclose(file);
-    if (fd >= 0)
-        close(fd);
-    if (result != 0 && temp_path)
-        unlink(temp_path);
-    free(temp_path);
-    free(destination);
+    char *with_newline = xasprintf("%s\n", body);
+    free(body);
+    int result = fs_write_atomic(path, with_newline, strlen(with_newline), 1);
+    free(with_newline);
     return result;
 }
 

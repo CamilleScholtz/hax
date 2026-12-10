@@ -2,9 +2,8 @@
 #ifndef HAX_CATALOG_H
 #define HAX_CATALOG_H
 
-#include <jansson.h>
-
 #include "effort.h"
+#include "transport/http.h"
 
 /* The model catalog resolves per-model pricing, token limits, image support, and reasoning-effort
  * metadata. User `catalog.models` configuration takes precedence over a cached models.dev
@@ -55,9 +54,10 @@ struct catalog_entry {
     struct effort_set efforts;
 
     /* Chat Completions member that must carry an assistant turn's own reasoning back to the
-     * model: interleaved-thinking models stop reasoning once it is missing from their history.
-     * Static storage, "reasoning" or "reasoning_content"; NULL when the model needs no replay
-     * or round-trips typed blocks instead. */
+     * model, on every assistant message: interleaved-thinking models stop reasoning once it is
+     * missing from their history, and some reject a tool loop without it. Static storage,
+     * "reasoning" or "reasoning_content"; NULL when the model needs no replay or round-trips
+     * typed blocks instead. */
     const char *interleaved_field;
     int interleaved_declared; /* Distinguishes an absent hint from one declared off. */
 
@@ -94,10 +94,6 @@ int catalog_config_routes_models(const char *provider_id);
 void catalog_lookup_many(const char *provider_id, const char *catalog_id, const char *const *models,
                          size_t model_count, struct catalog_entry *out, int *found);
 
-/* Parse the top-level member named `key` without tree-parsing the full JSON object. Returns a new
- * reference, or NULL when the member is absent or malformed. The caller must call json_decref. */
-json_t *catalog_extract_member(const char *text, const char *key);
-
 /* Return whether cache writes replace the input charge. A known write rate below the input rate is
  * treated as a storage surcharge; unknown rates use the more common replacement policy. */
 int catalog_cache_write_replaces_input(const struct catalog_entry *entry);
@@ -123,13 +119,20 @@ double catalog_price(const struct catalog_entry *entry, long input_tokens, long 
 
 /* Start the process-wide background refresh when the snapshot is older than catalog.refresh.
  * Empty catalog.url or a non-positive refresh interval disables fetching. Only the first call per
- * process does work. Returns the stale snapshot's age in days once it exceeds the warning
- * threshold, otherwise 0. Fetch failures leave the existing snapshot untouched. */
-long catalog_prefetch(void);
+ * process does work. Fetch failures leave the existing snapshot untouched. */
+void catalog_prefetch(void);
 
-/* Wait up to `max_wait_ms` for a background refresh to land, leaving a slower fetch running for
- * later callers. No-op when no refresh is running. */
-void catalog_wait(long max_wait_ms);
+/* Report the age in days of the snapshot catalog_prefetch found beyond the staleness warning
+ * threshold. Returns it once and 0 thereafter, so the warning reaches the user a single time
+ * wherever the refresh was started; 0 also when the snapshot was fresh, fetching is disabled, or
+ * the refresh has since replaced the stale snapshot. */
+long catalog_stale_days(void);
+
+/* Wait for a background refresh to land, up to `max_wait_ms` measured from its start so stacked
+ * callers share the budget, leaving a slower fetch running for later callers. A non-NULL `tick`
+ * is polled throughout; a non-zero return abandons the wait early, again leaving the fetch
+ * running. No-op when no refresh is running. */
+void catalog_wait(long max_wait_ms, http_tick_cb tick, void *tick_user);
 
 /* Give short-lived runs up to `max_wait_ms` to finish a background refresh, then cancel and join
  * it. No-op when no refresh is running. */

@@ -38,7 +38,7 @@ struct wire_body_opts {
     /* chat + responses: prompt_cache_key; NULL omits it */
     const char *session_cache_key;
     /* chat */
-    const char *reasoning_field; /* replay reasoning under this member; NULL disables */
+    struct chat_reasoning_replay reasoning_replay;
     enum chat_reasoning_format reasoning_format;
     int request_cost; /* request OpenRouter usage cost */
     /* anthropic */
@@ -52,6 +52,9 @@ struct wire_body_opts {
 struct wire {
     const char *id;   /* canonical dialect name accepted by `api` config fields */
     const char *path; /* request path appended to the provider base URL */
+    /* Top-level request members that cap the reply, NULL-terminated, in the order servers prefer
+     * them. */
+    const char *const *output_cap_members;
     /* Compose one request minus the extra_body passthrough; wire_build_body finishes it. */
     json_t *(*build_body)(const struct context *context, const char *provider_id, const char *model,
                           const struct wire_body_opts *opts);

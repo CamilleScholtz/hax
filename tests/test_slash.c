@@ -2,155 +2,184 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 #include "agent.h"
 #include "agent_core.h"
-#include "agent_usage.h"
+#include "compact.h"
+#include "config.h"
 #include "harness.h"
-#include "provider.h"
+#include "item.h"
+#include "model_meta.h"
+#include "output.h"
+#include "session_picker.h"
 #include "slash.h"
-#include "tool.h"
 #include "xalloc.h"
 #include "render/render_ctx.h"
+#include "terminal/input_core.h"
 
-/* Link-only tool stubs; slash tests never invoke them. */
-static char *stub_run(const char *args, struct tool_run_ctx *ctx)
-{
-    (void)args;
-    (void)ctx;
-    return xstrdup("");
-}
-const struct tool TOOL_READ = {.def = {.name = "read"}, .run = stub_run};
-const struct tool TOOL_BASH = {.def = {.name = "bash"}, .run = stub_run};
-const struct tool TOOL_WRITE = {.def = {.name = "write"}, .run = stub_run};
-const struct tool TOOL_EDIT = {.def = {.name = "edit"}, .run = stub_run};
+/* ---------- REPL doubles ---------- */
 
-/* Link-only agent stubs retain the session effects asserted below. */
-void agent_new_conversation(struct agent_state *state)
+enum request {
+    REQUEST_NEW,
+    REQUEST_RESUME,
+    REQUEST_COMPACT,
+    REQUEST_UNDO,
+    REQUEST_FORK,
+    REQUEST_APPLY,
+};
+
+#define MAX_REQUESTS 4
+
+/* What slash commands asked the REPL to do, in order. */
+static struct {
+    enum request kinds[MAX_REQUESTS];
+    size_t count;
+    size_t turn_index;            /* latest undo or fork */
+    char *argument;               /* latest resume path or compact instructions */
+    enum apply_announce announce; /* latest apply */
+    struct provider *applied;     /* owned: a provider apply took over */
+} requests;
+
+static void record_request(enum request kind, const char *argument)
 {
-    agent_session_reset(state->session);
-}
-double agent_session_spend(const struct session_stats *stats, int *estimated)
-{
-    return agent_spend_total(&stats->spend, estimated);
+    if (requests.count < MAX_REQUESTS)
+        requests.kinds[requests.count] = kind;
+    requests.count++;
+    free(requests.argument);
+    requests.argument = argument ? xstrdup(argument) : NULL;
 }
 
-/* Scriptable picker state distinguishes cancellation from an unavailable picker. */
-static int stub_picker_shown = 0;
-static const char *stub_picker_path = NULL;
-char *session_picker_run(const char *cwd, const char *exclude_path, int *shown)
+static void forget_requests(void)
+{
+    free(requests.argument);
+    if (requests.applied)
+        requests.applied->destroy(requests.applied);
+    memset(&requests, 0, sizeof(requests));
+}
+
+static int requested_only(enum request kind)
+{
+    return requests.count == 1 && requests.kinds[0] == kind;
+}
+
+static void record_new_conversation(struct agent_state *state)
+{
+    (void)state;
+    record_request(REQUEST_NEW, NULL);
+}
+
+static void record_resume(struct agent_state *state, const char *path)
+{
+    (void)state;
+    record_request(REQUEST_RESUME, path);
+}
+
+static int record_compact(struct agent_state *state, const char *instructions,
+                          enum compact_reason reason)
+{
+    (void)state;
+    EXPECT(reason == COMPACT_MANUAL);
+    record_request(REQUEST_COMPACT, instructions);
+    return 0;
+}
+
+static void record_undo(struct agent_state *state, size_t turn_index)
+{
+    (void)state;
+    record_request(REQUEST_UNDO, NULL);
+    requests.turn_index = turn_index;
+}
+
+static void record_fork(struct agent_state *state, size_t turn_index)
+{
+    (void)state;
+    record_request(REQUEST_FORK, NULL);
+    requests.turn_index = turn_index;
+}
+
+/* A provider distinct from the live one transfers ownership, as in agent_apply_settings. */
+static void record_apply(struct agent_state *state, struct provider *provider,
+                         enum apply_announce announce)
+{
+    record_request(REQUEST_APPLY, NULL);
+    requests.announce = announce;
+    if (provider != state->provider) {
+        if (requests.applied)
+            requests.applied->destroy(requests.applied);
+        requests.applied = provider;
+    }
+}
+
+static void ignore_display_refresh(struct agent_state *state)
+{
+    (void)state;
+}
+
+static const struct agent_ops OPS = {
+    .new_conversation = record_new_conversation,
+    .resume_session = record_resume,
+    .compact = record_compact,
+    .undo = record_undo,
+    .fork_conversation = record_fork,
+    .apply_settings = record_apply,
+    .display_refresh = ignore_display_refresh,
+};
+
+/* Scripted /resume picker: whether it opened, and the path it returns. */
+static int scripted_picker_opened = 0;
+static const char *scripted_session_path = NULL;
+
+static char *scripted_session_picker(const char *cwd, const char *exclude_path, int *picker_opened)
 {
     (void)cwd;
     (void)exclude_path;
-    if (shown)
-        *shown = stub_picker_shown;
-    return stub_picker_path ? xstrdup(stub_picker_path) : NULL;
-}
-void agent_resume_session(struct agent_state *state, const char *path)
-{
-    (void)state;
-    (void)path;
-}
-int agent_compact(struct agent_state *state, const char *instructions, int automatic)
-{
-    (void)state;
-    (void)instructions;
-    (void)automatic;
-    return 0;
+    if (picker_opened)
+        *picker_opened = scripted_picker_opened;
+    return scripted_session_path ? xstrdup(scripted_session_path) : NULL;
 }
 
-/* History stubs model no selectable user turns. */
-size_t agent_user_turn_count(const struct agent_session *session)
+/* ---------- selection fixture: real select.c against a fake live provider ---------- */
+
+static size_t list_test_efforts(struct provider *provider, const char *const **efforts)
 {
-    (void)session;
-    return 0;
-}
-const char *agent_user_turn_text(const struct agent_session *session, size_t turn_index)
-{
-    (void)session;
-    (void)turn_index;
-    return NULL;
-}
-void agent_undo(struct agent_state *state, size_t turn_index)
-{
-    (void)state;
-    (void)turn_index;
-}
-void agent_fork(struct agent_state *state, size_t turn_index)
-{
-    (void)state;
-    (void)turn_index;
-}
-struct picker_opts;
-long picker_run(const struct picker_opts *opts)
-{
-    (void)opts;
-    return -1;
+    (void)provider;
+    static const char *const levels[] = {"low", "high"};
+    *efforts = levels;
+    return sizeof(levels) / sizeof(levels[0]);
 }
 
-/* Selector stubs expose only routing state relevant to slash commands. */
-void select_provider(struct agent_state *state)
+struct selection {
+    struct render_ctx render;
+    struct agent_session session;
+    struct provider live;
+    struct agent_state state;
+};
+
+static void selection_init(struct selection *f, const char *config_json)
 {
-    (void)state;
-}
-void select_model(struct agent_state *state)
-{
-    (void)state;
-}
-void select_effort(struct agent_state *state)
-{
-    (void)state;
-}
-static int stub_preset_rc = 0;
-static const char *stub_preset_name = NULL;
-static int stub_preset_announce = -1;
-int select_preset(struct agent_state *state, const char *name, int announce)
-{
-    (void)state;
-    stub_preset_name = name;
-    stub_preset_announce = announce;
-    return stub_preset_rc;
-}
-static const char *stub_preset_save_argument = NULL;
-void select_preset_save(struct agent_state *state, const char *argument)
-{
-    (void)state;
-    stub_preset_save_argument = argument;
-}
-void select_config(struct agent_state *state, const char *argument)
-{
-    (void)state;
-    (void)argument;
+    config_free();
+    setenv("XDG_STATE_HOME", t_tempdir(), 1);
+    EXPECT(config_load(config_json) == 0);
+    config_set_override("provider", "test");
+    config_set_override("model", "model");
+
+    memset(f, 0, sizeof(*f));
+    f->render.disp.committed_newlines = 1;
+    f->session.model = xstrdup("model");
+    f->live = (struct provider){.name = "test", .id = "test", .list_efforts = list_test_efforts};
+    f->state = (struct agent_state){
+        .ops = &OPS, .session = &f->session, .provider = &f->live, .render = &f->render};
+    forget_requests();
 }
 
-/* Return owned captured stdout and restore the original descriptor. */
-static char *capture_stdout(void (*body)(void *), void *user)
+static void selection_free(struct selection *f)
 {
-    fflush(stdout);
-    int saved_fd = dup(STDOUT_FILENO);
-    EXPECT(saved_fd >= 0);
-
-    FILE *capture = tmpfile();
-    EXPECT(capture != NULL);
-    int capture_fd = fileno(capture);
-    EXPECT(dup2(capture_fd, STDOUT_FILENO) >= 0);
-
-    body(user);
-
-    fflush(stdout);
-    EXPECT(dup2(saved_fd, STDOUT_FILENO) >= 0);
-    close(saved_fd);
-
-    EXPECT(fseek(capture, 0, SEEK_END) == 0);
-    long byte_count = ftell(capture);
-    EXPECT(byte_count >= 0);
-    EXPECT(fseek(capture, 0, SEEK_SET) == 0);
-    char *output = xmalloc((size_t)byte_count + 1);
-    size_t bytes_read = fread(output, 1, (size_t)byte_count, capture);
-    output[bytes_read] = '\0';
-    fclose(capture);
-    return output;
+    forget_requests();
+    model_meta_release(&f->live);
+    agent_session_free(&f->session);
+    free(f->state.pending_preseed);
+    config_free();
+    unsetenv("XDG_STATE_HOME");
 }
 
 /* ---------- dispatcher: not-a-command / unknown / bad usage ---------- */
@@ -169,15 +198,15 @@ static void do_dispatch(void *user)
 
 static void test_dispatch_not_a_command(void)
 {
-    struct agent_state state = {0};
+    struct agent_state state = {.ops = &OPS};
     struct dispatch_call c = {.line = "hello world", .state = &state};
-    char *out = capture_stdout(do_dispatch, &c);
+    char *out = t_capture_stdout(do_dispatch, &c);
     EXPECT(c.result == SLASH_NOT_A_COMMAND);
     EXPECT_STR_EQ(out, "");
     free(out);
 
     c.line = "";
-    out = capture_stdout(do_dispatch, &c);
+    out = t_capture_stdout(do_dispatch, &c);
     EXPECT(c.result == SLASH_NOT_A_COMMAND);
     EXPECT_STR_EQ(out, "");
     free(out);
@@ -187,9 +216,9 @@ static void test_dispatch_unknown(void)
 {
     struct render_ctx r = {0};
     r.disp.committed_newlines = 1; /* models the cursor one line below the echoed command */
-    struct agent_state state = {.render = &r};
+    struct agent_state state = {.ops = &OPS, .render = &r};
     struct dispatch_call c = {.line = "/nonesuch", .state = &state};
-    char *out = capture_stdout(do_dispatch, &c);
+    char *out = t_capture_stdout(do_dispatch, &c);
     EXPECT(c.result == SLASH_UNKNOWN);
     EXPECT(strstr(out, "/nonesuch") != NULL);
     EXPECT(strstr(out, "/help") != NULL);
@@ -199,7 +228,7 @@ static void test_dispatch_unknown(void)
 static void test_dispatch_path_falls_through(void)
 {
     /* Command parsing must not consume absolute paths intended for the model. */
-    struct agent_state state = {0};
+    struct agent_state state = {.ops = &OPS};
     const char *paths[] = {
         "/tmp/repro.c crashes, inspect it",
         "/etc/passwd is owned by root",
@@ -208,7 +237,7 @@ static void test_dispatch_path_falls_through(void)
     };
     for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
         struct dispatch_call c = {.line = paths[i], .state = &state};
-        char *out = capture_stdout(do_dispatch, &c);
+        char *out = t_capture_stdout(do_dispatch, &c);
         EXPECT(c.result == SLASH_NOT_A_COMMAND);
         EXPECT_STR_EQ(out, "");
         free(out);
@@ -218,9 +247,9 @@ static void test_dispatch_path_falls_through(void)
 static void test_dispatch_control_bytes_fall_through(void)
 {
     /* Echoing an invalid command token could execute its terminal control bytes. */
-    struct agent_state state = {0};
+    struct agent_state state = {.ops = &OPS};
     struct dispatch_call c = {.line = "/\x1b[2J", .state = &state};
-    char *out = capture_stdout(do_dispatch, &c);
+    char *out = t_capture_stdout(do_dispatch, &c);
     EXPECT(c.result == SLASH_NOT_A_COMMAND);
     EXPECT_STR_EQ(out, "");
     free(out);
@@ -228,15 +257,15 @@ static void test_dispatch_control_bytes_fall_through(void)
 
 static void test_dispatch_bare_slash_falls_through(void)
 {
-    struct agent_state state = {0};
+    struct agent_state state = {.ops = &OPS};
     struct dispatch_call c = {.line = "/", .state = &state};
-    char *out = capture_stdout(do_dispatch, &c);
+    char *out = t_capture_stdout(do_dispatch, &c);
     EXPECT(c.result == SLASH_NOT_A_COMMAND);
     EXPECT_STR_EQ(out, "");
     free(out);
 
     c.line = "/   ";
-    out = capture_stdout(do_dispatch, &c);
+    out = t_capture_stdout(do_dispatch, &c);
     EXPECT(c.result == SLASH_NOT_A_COMMAND);
     EXPECT_STR_EQ(out, "");
     free(out);
@@ -246,9 +275,9 @@ static void test_dispatch_bad_usage(void)
 {
     struct render_ctx r = {0};
     r.disp.committed_newlines = 1;
-    struct agent_state state = {.render = &r};
+    struct agent_state state = {.ops = &OPS, .render = &r};
     struct dispatch_call c = {.line = "/help foo", .state = &state};
-    char *out = capture_stdout(do_dispatch, &c);
+    char *out = t_capture_stdout(do_dispatch, &c);
     EXPECT(c.result == SLASH_BAD_USAGE);
     EXPECT(strstr(out, "/help") != NULL);
     free(out);
@@ -260,13 +289,14 @@ static void test_help_lists_commands_and_shortcuts(void)
 {
     struct render_ctx r = {0};
     r.disp.committed_newlines = 1;
-    struct agent_state state = {.render = &r};
+    struct agent_state state = {.ops = &OPS, .render = &r};
     struct dispatch_call c = {.line = "/help", .state = &state};
-    char *out = capture_stdout(do_dispatch, &c);
+    char *out = t_capture_stdout(do_dispatch, &c);
     EXPECT(c.result == SLASH_HANDLED);
 
     EXPECT(strstr(out, "commands") != NULL);
     EXPECT(strstr(out, "/new") != NULL);
+    EXPECT(strstr(out, "start a fresh conversation [preset]") != NULL);
     EXPECT(strstr(out, "/clear") != NULL);
     EXPECT(strstr(out, "/help") != NULL);
     EXPECT(strstr(out, "shortcuts") != NULL);
@@ -275,195 +305,24 @@ static void test_help_lists_commands_and_shortcuts(void)
     free(out);
 }
 
-/* /help and /session content is ASCII, so plain byte length measures row width. */
-static char *strip_sgr(const char *s)
-{
-    char *out = xmalloc(strlen(s) + 1);
-    size_t n = 0;
-    while (*s) {
-        if (*s == '\x1b' && s[1] == '[') {
-            s += 2;
-            while (*s && !(*s >= '@' && *s <= '~'))
-                s++;
-            if (*s)
-                s++;
-            continue;
-        }
-        out[n++] = *s++;
-    }
-    out[n] = '\0';
-    return out;
-}
-
-static void expect_rows_fit(const char *out, size_t max_cells)
-{
-    const char *row = out;
-    while (*row) {
-        const char *end = strchr(row, '\n');
-        size_t row_len = end ? (size_t)(end - row) : strlen(row);
-        if (row_len > max_cells)
-            FAIL("row exceeds %zu cells: %.*s", max_cells, (int)row_len, row);
-        if (!end)
-            break;
-        row = end + 1;
-    }
-}
-
 static void test_help_wraps_to_narrow_width(void)
 {
     struct render_ctx r = {0};
     r.disp.committed_newlines = 1;
-    struct agent_state state = {.render = &r};
+    struct agent_state state = {.ops = &OPS, .render = &r};
     struct dispatch_call c = {.line = "/help", .state = &state};
 
     setenv("HAX_DISPLAY_WIDTH", "30", 1);
-    char *raw = capture_stdout(do_dispatch, &c);
+    char *raw = t_capture_stdout(do_dispatch, &c);
     unsetenv("HAX_DISPLAY_WIDTH");
     EXPECT(c.result == SLASH_HANDLED);
 
-    char *out = strip_sgr(raw);
+    char *out = t_strip_sgr(raw);
     free(raw);
-    expect_rows_fit(out, 30);
+    t_expect_rows_fit(out, 30);
     /* The longest summaries survive the stacked narrow layout intact. */
     EXPECT(strstr(out, "shift-enter") != NULL);
     EXPECT(strstr(out, "configured to send") != NULL);
-    free(out);
-}
-
-/* ---------- /session ---------- */
-
-static void test_session_prints_totals(void)
-{
-    struct render_ctx r = {0};
-    r.disp.committed_newlines = 1;
-    struct agent_state state = {.render = &r};
-    state.stats.user_turns = 3;
-    state.stats.requests = 7;
-    state.stats.tool_calls = 6;
-    state.stats.tools[0].name = "bash";
-    state.stats.tools[0].count = 4;
-    state.stats.tools[1].name = "read";
-    state.stats.tools[1].count = 2;
-    state.stats.worked_ms = 68000;
-    state.stats.input_tokens = 5530;
-    state.stats.output_tokens = 412;
-    state.stats.cached_tokens = 2048;
-    state.stats.cache_write_tokens = 1024;
-    state.stats.uncached_input_tokens = 5530 - 2048 - 1024;
-    /* Without a provider, only the reported total charge can be displayed. */
-    struct stream_usage reported = {.input_tokens = 5530,
-                                    .output_tokens = 412,
-                                    .cached_tokens = 2048,
-                                    .cache_write_tokens = 1024,
-                                    .cache_write_1h_tokens = -1,
-                                    .cost = 0.042};
-    agent_spend_account(&state.stats.spend, &reported, NULL, NULL);
-    state.stats.latest_context_tokens = 4000;
-    struct dispatch_call c = {.line = "/session", .state = &state};
-    char *out = capture_stdout(do_dispatch, &c);
-    EXPECT(c.result == SLASH_HANDLED);
-    EXPECT(strstr(out, "not recorded") != NULL);
-    EXPECT(strstr(out, "user turns") != NULL);
-    EXPECT(strstr(out, "requests") != NULL);
-    EXPECT(strstr(out, "tool calls") != NULL);
-    EXPECT(strstr(out, "6 · bash 4 · read 2") != NULL);
-    EXPECT(strstr(out, "time worked") != NULL);
-    EXPECT(strstr(out, "1m 08s") != NULL);
-    EXPECT(strstr(out, "context") != NULL);
-    EXPECT(strstr(out, "4k") != NULL);
-    EXPECT(strstr(out, "tokens total") != NULL);
-    EXPECT(strstr(out, "in 2.5k · cache 2k · write 1k · out 412") != NULL);
-    EXPECT(strstr(out, "$0.042") != NULL);
-    EXPECT(strstr(out, "~$") == NULL);
-    free(out);
-    agent_spend_free(&state.stats.spend);
-}
-
-static void test_session_hides_unreported_rows(void)
-{
-    struct render_ctx r = {0};
-    r.disp.committed_newlines = 1;
-    struct agent_state state = {.render = &r};
-    struct dispatch_call c = {.line = "/session", .state = &state};
-    char *out = capture_stdout(do_dispatch, &c);
-    EXPECT(c.result == SLASH_HANDLED);
-    /* Identity rows stay; zero-activity and unknown measurements are omitted. */
-    EXPECT(strstr(out, "not recorded") != NULL);
-    EXPECT(strstr(out, "provider") != NULL);
-    EXPECT(strstr(out, "user turns") == NULL);
-    EXPECT(strstr(out, "requests") == NULL);
-    EXPECT(strstr(out, "time worked") == NULL);
-    EXPECT(strstr(out, "tool calls") == NULL);
-    EXPECT(strstr(out, "context") == NULL);
-    EXPECT(strstr(out, "tokens") == NULL);
-    EXPECT(strstr(out, "$") == NULL);
-    free(out);
-}
-
-static void test_session_shows_window_before_first_request(void)
-{
-    struct render_ctx r = {0};
-    r.disp.committed_newlines = 1;
-    struct agent_state state = {.render = &r};
-    struct dispatch_call c = {.line = "/session", .state = &state};
-
-    setenv("HAX_CONTEXT_LIMIT", "262144", 1);
-    char *out = capture_stdout(do_dispatch, &c);
-    unsetenv("HAX_CONTEXT_LIMIT");
-    EXPECT(c.result == SLASH_HANDLED);
-    EXPECT(strstr(out, "context") != NULL);
-    EXPECT(strstr(out, "? / 262k") != NULL);
-    EXPECT(strstr(out, "%") == NULL);
-    free(out);
-}
-
-static void test_session_marks_estimated_spend(void)
-{
-    struct render_ctx r = {0};
-    r.disp.committed_newlines = 1;
-    struct agent_state state = {.render = &r};
-    struct stream_usage paid = {-1, -1, -1, -1, -1, 0.030};
-    agent_spend_account(&state.stats.spend, &paid, NULL, NULL);
-    struct stream_usage u = {.input_tokens = 1000,
-                             .output_tokens = 50,
-                             .cached_tokens = -1,
-                             .cache_write_tokens = -1,
-                             .cache_write_1h_tokens = -1,
-                             .cost = -1};
-    agent_spend_account(&state.stats.spend, &u, NULL, NULL);
-    struct dispatch_call c = {.line = "/session", .state = &state};
-    char *out = capture_stdout(do_dispatch, &c);
-    EXPECT(c.result == SLASH_HANDLED);
-    EXPECT(strstr(out, "~$0.030") != NULL);
-    free(out);
-    agent_spend_free(&state.stats.spend);
-}
-
-static void test_session_wraps_to_narrow_width(void)
-{
-    struct render_ctx r = {0};
-    r.disp.committed_newlines = 1;
-    struct agent_state state = {.render = &r};
-    state.stats.user_turns = 3;
-    state.stats.requests = 7;
-    state.stats.input_tokens = 5530;
-    state.stats.output_tokens = 412;
-    state.stats.cached_tokens = 2048;
-    state.stats.cache_write_tokens = 1024;
-    state.stats.uncached_input_tokens = 5530 - 2048 - 1024;
-    struct dispatch_call c = {.line = "/session", .state = &state};
-
-    setenv("HAX_DISPLAY_WIDTH", "30", 1);
-    char *raw = capture_stdout(do_dispatch, &c);
-    unsetenv("HAX_DISPLAY_WIDTH");
-    EXPECT(c.result == SLASH_HANDLED);
-
-    char *out = strip_sgr(raw);
-    free(raw);
-    expect_rows_fit(out, 30);
-    /* The token row wraps at segment spaces rather than truncating. */
-    EXPECT(strstr(out, "tokens total") != NULL);
-    EXPECT(strstr(out, "out 412") != NULL);
     free(out);
 }
 
@@ -477,184 +336,182 @@ static void seed_session(struct agent_session *session)
     agent_session_add_user(session, "second prompt");
 }
 
-static void test_new_clears_session_without_switching_preset(void)
+static char *dispatch(const char *line, struct agent_state *state, enum slash_result *result)
 {
-    struct agent_session s = {0};
-    seed_session(&s);
-    EXPECT(s.n_items > 0);
-    stub_preset_name = NULL;
-    struct render_ctx r = {0};
-    r.disp.committed_newlines = 1;
-    struct agent_state state = {.session = &s, .render = &r};
-    struct dispatch_call c = {.line = "/new", .state = &state};
-    char *out = capture_stdout(do_dispatch, &c);
-    EXPECT(c.result == SLASH_HANDLED);
-    free(out);
-
-    EXPECT(stub_preset_name == NULL);
-    EXPECT(s.n_items == 0);
-    agent_session_free(&s);
+    struct dispatch_call c = {.line = line, .state = state};
+    char *out = t_capture_stdout(do_dispatch, &c);
+    if (result)
+        *result = c.result;
+    return out;
 }
 
-static void test_clear_alias_runs_new(void)
+static void expect_handled(const char *line, struct agent_state *state)
 {
-    struct agent_session s = {0};
-    seed_session(&s);
-    EXPECT(s.n_items > 0);
-
-    struct render_ctx r = {0};
-    r.disp.committed_newlines = 1;
-    struct agent_state state = {.session = &s, .render = &r};
-    struct dispatch_call c = {.line = "/clear", .state = &state};
-    char *out = capture_stdout(do_dispatch, &c);
-    EXPECT(c.result == SLASH_HANDLED);
-    free(out);
-
-    EXPECT(s.n_items == 0);
-    agent_session_free(&s);
+    enum slash_result result;
+    free(dispatch(line, state, &result));
+    EXPECT(result == SLASH_HANDLED);
 }
 
-static void test_new_with_preset_switches_then_clears(void)
+static const char PRESETS[] = "{\"presets\": {\"work\": {\"provider\": \"mock\"},"
+                              "\"focus\": {\"provider\": \"mock\"}}}";
+
+static void test_new_requests_fresh_conversation(void)
 {
-    struct agent_session s = {0};
-    seed_session(&s);
-    EXPECT(s.n_items > 0);
+    struct selection f;
+    selection_init(&f, NULL);
 
-    stub_preset_rc = 0;
-    stub_preset_name = NULL;
-    stub_preset_announce = -1;
-    struct render_ctx r = {0};
-    r.disp.committed_newlines = 1;
-    struct agent_state state = {.session = &s, .render = &r};
-    struct dispatch_call c = {.line = "/new work", .state = &state};
-    char *out = capture_stdout(do_dispatch, &c);
-    EXPECT(c.result == SLASH_HANDLED);
-    free(out);
+    expect_handled("/new", &f.state);
+    EXPECT(requested_only(REQUEST_NEW));
 
-    EXPECT(stub_preset_name != NULL && strcmp(stub_preset_name, "work") == 0);
-    EXPECT(stub_preset_announce == 0);
-    EXPECT(s.n_items == 0);
-    agent_session_free(&s);
+    forget_requests();
+    expect_handled("/clear", &f.state);
+    EXPECT(requested_only(REQUEST_NEW));
+    selection_free(&f);
+}
+
+static void test_new_with_preset_applies_then_resets(void)
+{
+    const char *const lines[] = {"/new work", "/clear work"};
+    for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++) {
+        struct selection f;
+        selection_init(&f, PRESETS);
+
+        expect_handled(lines[i], &f.state);
+        EXPECT(requests.count == 2);
+        EXPECT(requests.kinds[0] == REQUEST_APPLY && requests.kinds[1] == REQUEST_NEW);
+        /* The reset prints its own banner. */
+        EXPECT(requests.announce == APPLY_SILENT);
+        EXPECT_STR_EQ(config_str("preset"), "work");
+        selection_free(&f);
+    }
 }
 
 static void test_new_keeps_conversation_when_preset_fails(void)
 {
-    struct agent_session s = {0};
-    seed_session(&s);
-    size_t n_before = s.n_items;
+    struct selection f;
+    selection_init(&f, PRESETS);
 
-    stub_preset_rc = -1;
-    struct render_ctx r = {0};
-    r.disp.committed_newlines = 1;
-    struct agent_state state = {.session = &s, .render = &r};
-    struct dispatch_call c = {.line = "/new nwo", .state = &state};
-    char *out = capture_stdout(do_dispatch, &c);
-    EXPECT(c.result == SLASH_HANDLED);
-    free(out);
-
-    EXPECT(s.n_items == n_before);
-    stub_preset_rc = 0;
-    agent_session_free(&s);
+    expect_handled("/new nwo", &f.state);
+    EXPECT(requests.count == 0);
+    selection_free(&f);
 }
 
-static void test_clear_alias_takes_preset_too(void)
+static void test_preset_save_takes_name_and_tint(void)
 {
-    struct agent_session s = {0};
-    seed_session(&s);
+    struct selection f;
+    selection_init(&f, NULL);
+    /* Saving enters the preset, which constructs its provider. */
+    config_set_override("provider", "mock");
 
-    stub_preset_rc = 0;
-    stub_preset_name = NULL;
-    struct render_ctx r = {0};
-    r.disp.committed_newlines = 1;
-    struct agent_state state = {.session = &s, .render = &r};
-    struct dispatch_call c = {.line = "/clear work", .state = &state};
-    char *out = capture_stdout(do_dispatch, &c);
-    EXPECT(c.result == SLASH_HANDLED);
-    free(out);
+    expect_handled("/preset-save scout rose", &f.state);
+    EXPECT(config_preset_exists("scout"));
+    EXPECT_STR_EQ(config_str("preset"), "scout");
+    EXPECT_STR_EQ(config_preset_tint("scout"), "rose");
 
-    EXPECT(stub_preset_name != NULL && strcmp(stub_preset_name, "work") == 0);
-    EXPECT(s.n_items == 0);
-    agent_session_free(&s);
+    forget_requests();
+    expect_handled("/preset-save", &f.state);
+    EXPECT(requests.count == 0);
+    EXPECT_STR_EQ(f.state.pending_preseed, "/preset-save ");
+    selection_free(&f);
 }
 
-static void test_preset_save_routes_whole_argument(void)
+static void test_selection_commands_reach_their_selectors(void)
 {
-    struct render_ctx r = {0};
-    r.disp.committed_newlines = 1;
-    struct agent_state state = {.render = &r};
+    struct selection f;
 
-    stub_preset_save_argument = NULL;
-    stub_preset_name = NULL;
-    struct dispatch_call c = {.line = "/preset-save scout rose", .state = &state};
-    char *out = capture_stdout(do_dispatch, &c);
-    EXPECT(c.result == SLASH_HANDLED);
-    free(out);
-    EXPECT(stub_preset_save_argument != NULL &&
-           strcmp(stub_preset_save_argument, "scout rose") == 0);
-    EXPECT(stub_preset_name == NULL);
+    selection_init(&f, NULL);
+    expect_handled("/provider mock", &f.state);
+    EXPECT(requested_only(REQUEST_APPLY));
+    EXPECT_STR_EQ(config_str("provider"), "mock");
+    selection_free(&f);
 
-    stub_preset_save_argument = "not overwritten";
-    struct dispatch_call bare = {.line = "/preset-save", .state = &state};
-    out = capture_stdout(do_dispatch, &bare);
-    EXPECT(bare.result == SLASH_HANDLED);
-    free(out);
-    EXPECT(stub_preset_save_argument == NULL);
+    selection_init(&f, NULL);
+    expect_handled("/model vendor/model-1", &f.state);
+    EXPECT(requested_only(REQUEST_APPLY));
+    EXPECT_STR_EQ(config_str("model"), "vendor/model-1");
+    selection_free(&f);
+
+    selection_init(&f, NULL);
+    expect_handled("/effort high", &f.state);
+    EXPECT(requested_only(REQUEST_APPLY));
+    EXPECT_STR_EQ(config_str("effort"), "high");
+
+    /* Without an argument the picker decides, and it cannot open without a tty. */
+    forget_requests();
+    expect_handled("/effort", &f.state);
+    EXPECT(requests.count == 0);
+    EXPECT_STR_EQ(config_str("effort"), "high");
+    selection_free(&f);
 }
 
 static void test_dispatch_trims_trailing_whitespace(void)
 {
+    struct selection f;
+    selection_init(&f, PRESETS);
+
+    expect_handled("/help   ", &f.state);
+
+    /* Completion leaves a space after the argument it fills in. */
+    expect_handled("/preset  focus \t", &f.state);
+    EXPECT(requested_only(REQUEST_APPLY));
+    EXPECT_STR_EQ(config_str("preset"), "focus");
+    selection_free(&f);
+}
+
+static void test_compact_passes_instructions(void)
+{
     struct render_ctx r = {0};
     r.disp.committed_newlines = 1;
-    struct agent_state state = {.render = &r};
-    struct dispatch_call c = {.line = "/help   ", .state = &state};
-    char *out = capture_stdout(do_dispatch, &c);
-    EXPECT(c.result == SLASH_HANDLED);
-    free(out);
+    struct agent_state state = {.ops = &OPS, .render = &r};
+
+    expect_handled("/compact keep the API notes", &state);
+    EXPECT(requested_only(REQUEST_COMPACT));
+    EXPECT_STR_EQ(requests.argument, "keep the API notes");
+    forget_requests();
 }
 
 static void test_resume_cancelled_picker_keeps_newline_state(void)
 {
     /* Cancellation erases an opened picker back to the separator row. */
-    stub_picker_shown = 1;
-    stub_picker_path = NULL;
+    scripted_picker_opened = 1;
+    scripted_session_path = NULL;
     struct render_ctx r = {0};
     r.disp.committed_newlines = 1;
-    struct agent_state state = {.render = &r};
-    struct dispatch_call c = {.line = "/resume", .state = &state};
-    char *out = capture_stdout(do_dispatch, &c);
-    EXPECT(c.result == SLASH_HANDLED);
+    struct agent_state state = {.ops = &OPS, .render = &r};
+
+    expect_handled("/resume", &state);
     EXPECT(r.disp.committed_newlines == 2);
-    free(out);
+    EXPECT(requests.count == 0);
 }
 
 static void test_resume_selected_session_keeps_newline_state(void)
 {
     /* Selection also erases the picker before replay begins. */
-    stub_picker_shown = 1;
-    stub_picker_path = "/tmp/some-session.jsonl";
+    scripted_picker_opened = 1;
+    scripted_session_path = "/tmp/some-session.jsonl";
     struct render_ctx r = {0};
     r.disp.committed_newlines = 1;
-    struct agent_state state = {.render = &r};
-    struct dispatch_call c = {.line = "/resume", .state = &state};
-    char *out = capture_stdout(do_dispatch, &c);
-    EXPECT(c.result == SLASH_HANDLED);
+    struct agent_state state = {.ops = &OPS, .render = &r};
+
+    expect_handled("/resume", &state);
     EXPECT(r.disp.committed_newlines == 2);
-    free(out);
+    EXPECT(requested_only(REQUEST_RESUME));
+    EXPECT_STR_EQ(requests.argument, "/tmp/some-session.jsonl");
+    forget_requests();
 }
 
 static void test_resume_no_picker_repairs_newline_state(void)
 {
     /* Without a picker, its raw note leaves the cursor below the separator row. */
-    stub_picker_shown = 0;
-    stub_picker_path = NULL;
+    scripted_picker_opened = 0;
+    scripted_session_path = NULL;
     struct render_ctx r = {0};
     r.disp.committed_newlines = 1;
-    struct agent_state state = {.render = &r};
-    struct dispatch_call c = {.line = "/resume", .state = &state};
-    char *out = capture_stdout(do_dispatch, &c);
-    EXPECT(c.result == SLASH_HANDLED);
+    struct agent_state state = {.ops = &OPS, .render = &r};
+
+    expect_handled("/resume", &state);
     EXPECT(r.disp.committed_newlines == 1);
-    free(out);
+    EXPECT(requests.count == 0);
 }
 
 /* ---------- /undo and /fork routing ---------- */
@@ -664,19 +521,47 @@ static void test_undo_fork_empty_conversation(void)
     struct render_ctx r = {0};
     r.disp.committed_newlines = 1;
     struct agent_session s = {0};
-    struct agent_state state = {.session = &s, .render = &r};
+    struct agent_state state = {.ops = &OPS, .session = &s, .render = &r};
 
-    struct dispatch_call cu = {.line = "/undo", .state = &state};
-    char *out = capture_stdout(do_dispatch, &cu);
-    EXPECT(cu.result == SLASH_HANDLED);
+    char *out = dispatch("/undo", &state, NULL);
     EXPECT(strstr(out, "nothing to undo") != NULL);
     free(out);
 
-    struct dispatch_call cf = {.line = "/fork", .state = &state};
-    out = capture_stdout(do_dispatch, &cf);
-    EXPECT(cf.result == SLASH_HANDLED);
+    out = dispatch("/fork", &state, NULL);
     EXPECT(strstr(out, "nothing to fork") != NULL);
     free(out);
+    EXPECT(requests.count == 0);
+}
+
+static void test_undo_fork_count_turns_back(void)
+{
+    struct agent_session s = {0};
+    seed_session(&s);
+    struct render_ctx r = {0};
+    r.disp.committed_newlines = 1;
+    struct agent_state state = {.ops = &OPS, .session = &s, .render = &r};
+
+    expect_handled("/undo 1", &state);
+    EXPECT(requested_only(REQUEST_UNDO));
+    EXPECT(requests.turn_index == 1);
+
+    forget_requests();
+    expect_handled("/fork 2", &state);
+    EXPECT(requested_only(REQUEST_FORK));
+    EXPECT(requests.turn_index == 0);
+
+    /* 0 forks at the tip, past every turn. */
+    forget_requests();
+    expect_handled("/fork 0", &state);
+    EXPECT(requested_only(REQUEST_FORK));
+    EXPECT(requests.turn_index == 2);
+
+    forget_requests();
+    char *out = dispatch("/undo 3", &state, NULL);
+    EXPECT(strstr(out, "takes a number") != NULL);
+    free(out);
+    EXPECT(requests.count == 0);
+    agent_session_free(&s);
 }
 
 static void test_compaction_seed_history_rules(void)
@@ -688,41 +573,286 @@ static void test_compaction_seed_history_rules(void)
                                            .origin = ITEM_ORIGIN_COMPACT_SEED});
     struct render_ctx r = {0};
     r.disp.committed_newlines = 1;
-    struct agent_state state = {.session = &s, .render = &r};
+    struct agent_state state = {.ops = &OPS, .session = &s, .render = &r};
 
-    struct dispatch_call cf = {.line = "/fork 0", .state = &state};
-    char *out = capture_stdout(do_dispatch, &cf);
-    EXPECT(cf.result == SLASH_HANDLED);
+    char *out = dispatch("/fork 0", &state, NULL);
     EXPECT(strstr(out, "nothing to fork") == NULL);
     free(out);
+    EXPECT(requested_only(REQUEST_FORK));
+    EXPECT(requests.turn_index == 0);
 
-    struct dispatch_call ct = {.line = "/fork 0\t", .state = &state};
-    out = capture_stdout(do_dispatch, &ct);
-    EXPECT(ct.result == SLASH_HANDLED);
+    forget_requests();
+    out = dispatch("/fork 0\t", &state, NULL);
     EXPECT(strstr(out, "takes a number") == NULL);
     free(out);
+    EXPECT(requested_only(REQUEST_FORK));
 
-    struct dispatch_call cu = {.line = "/undo 1", .state = &state};
-    out = capture_stdout(do_dispatch, &cu);
-    EXPECT(cu.result == SLASH_HANDLED);
+    forget_requests();
+    out = dispatch("/undo 1", &state, NULL);
     EXPECT(strstr(out, "nothing to undo") != NULL);
     free(out);
 
-    struct dispatch_call cp = {.line = "/fork", .state = &state};
-    out = capture_stdout(do_dispatch, &cp);
-    EXPECT(cp.result == SLASH_HANDLED);
+    out = dispatch("/fork", &state, NULL);
     EXPECT(strstr(out, "nothing to fork") != NULL);
     free(out);
+    EXPECT(requests.count == 0);
 
     agent_session_free(&s);
 }
 
+/* ---------- /session and /tasks routing ---------- */
+
+/* Their modules test the output; this pins the table entries that reach them. */
+static void test_status_commands_reach_their_modules(void)
+{
+    struct render_ctx r = {0};
+    r.disp.committed_newlines = 1;
+    struct agent_state state = {.ops = &OPS, .render = &r};
+
+    struct dispatch_call c = {.line = "/session", .state = &state};
+    char *out = t_capture_stdout(do_dispatch, &c);
+    EXPECT(c.result == SLASH_HANDLED);
+    EXPECT(strstr(out, "provider") != NULL);
+    free(out);
+
+    c = (struct dispatch_call){.line = "/tasks", .state = &state};
+    out = t_capture_stdout(do_dispatch, &c);
+    EXPECT(c.result == SLASH_HANDLED);
+    EXPECT(strstr(out, "no background tasks") != NULL);
+    free(out);
+}
+
+/* ---------- completion and prompt hints ---------- */
+
+static struct agent_state completion_state;
+static struct input_completer slash_completer;
+
+static void expect_completion(const char *text, const char *expected)
+{
+    char *completion = slash_completer.complete(text, slash_completer.user);
+
+    if (!expected)
+        EXPECT(completion == NULL);
+    else if (!completion)
+        FAIL("no completion for '%s', expected '%s'", text, expected);
+    else
+        EXPECT_STR_EQ(completion, expected);
+    free(completion);
+}
+
+static void expect_candidates(const char *text, const char *expected)
+{
+    char *candidates = slash_completer.candidates(text, slash_completer.user);
+
+    if (!expected)
+        EXPECT(candidates == NULL);
+    else if (!candidates)
+        FAIL("no candidates for '%s', expected '%s'", text, expected);
+    else
+        EXPECT_STR_EQ(candidates, expected);
+    free(candidates);
+}
+
+static void test_complete_names_and_aliases(void)
+{
+    expect_completion("mo", "model ");
+    expect_completion("cle", "clear ");
+    expect_completion("pre", "preset");
+    expect_completion("zzz", NULL);
+}
+
+static void test_name_candidates_list_ambiguous_prefixes(void)
+{
+    expect_candidates("c", "  /clear /config /compact /copy");
+    expect_candidates("mo", NULL);
+    expect_candidates("", "  see /help");
+}
+
+static void test_complete_preset_arguments(void)
+{
+    EXPECT(config_load("{\"presets\": {\"review\": {\"provider\": \"mock\"},"
+                       "\"fast\": {\"provider\": \"mock\"},"
+                       "\"focus\": {\"provider\": \"mock\"},"
+                       "\"code review\": {\"provider\": \"mock\"},"
+                       "\"code write\": {\"provider\": \"mock\"}}}") == 0);
+
+    expect_completion("preset r", "preset review ");
+    expect_completion("preset  re", "preset  review ");
+    expect_completion("new re", "new review ");
+    expect_completion("clear re", "clear review ");
+    expect_candidates("preset ", "  fast focus review");
+
+    expect_completion("preset c", NULL);
+    expect_completion("preset review r", NULL);
+    expect_completion("compact r", NULL);
+    expect_completion("zzz r", NULL);
+
+    EXPECT(config_load(NULL) == 0);
+    expect_completion("preset ", NULL);
+    expect_candidates("preset ", NULL);
+}
+
+/* Selectors' own tests cover their lists; these pin what slash makes of the live state. */
+static void test_complete_selection_arguments(void)
+{
+    static const char *const models[] = {"anthropic/claude-sonnet-4", "openai/gpt-5",
+                                         "openai/gpt-5-mini", NULL};
+    struct agent_session session = {.model = "openai/gpt-5"};
+    struct provider provider = {
+        .name = "test", .list_efforts = list_test_efforts, .keep_model_order = 1};
+    model_meta_store_ids(&provider, models);
+    completion_state.session = &session;
+    completion_state.provider = &provider;
+
+    expect_completion("provider deeps", "provider deepseek ");
+    expect_completion("effort h", "effort high ");
+    expect_candidates("effort ", "  low high default");
+    expect_completion("effort high h", NULL);
+    expect_completion("model op", "model openai/");
+    expect_completion("model openai/", "model openai/gpt-5");
+    expect_completion("model gpt", NULL);
+    expect_candidates("model ", "  anthropic/ openai/");
+    expect_candidates("model openai/gpt", "  gpt-5 gpt-5-mini");
+
+    completion_state.session = NULL;
+    completion_state.provider = NULL;
+    model_meta_release(&provider);
+}
+
+static void test_complete_config_arguments(void)
+{
+    expect_completion("config ba", "config bash.");
+    expect_completion("config theme da", "config theme dark ");
+    expect_completion("config theme dark da", NULL);
+}
+
+static void test_complete_preset_save_arguments(void)
+{
+    EXPECT(config_load("{\"presets\": {\"review\": {\"provider\": \"mock\"}}}") == 0);
+
+    expect_completion("preset-save r", "preset-save review ");
+    expect_completion("preset-save review t", "preset-save review teal ");
+    expect_completion("preset-save review teal t", NULL);
+
+    EXPECT(config_load(NULL) == 0);
+}
+
+static void test_complete_task_arguments(void)
+{
+    expect_completion("tasks k", "tasks kill ");
+    expect_completion("tasks kill a", "tasks kill all ");
+}
+
+static void test_complete_login_arguments(void)
+{
+    setenv("XDG_STATE_HOME", t_tempdir(), 1);
+    expect_completion("login c", "login codex ");
+    expect_completion("login codex c", NULL);
+    /* Nothing is logged in to log out of. */
+    expect_completion("logout c", NULL);
+}
+
+static int match_word(const char *buffer, size_t cursor, size_t *start, size_t *end)
+{
+    return slash_completer.match(buffer, strlen(buffer), cursor, start, end, slash_completer.user);
+}
+
+static void test_completer_matches_word_at_cursor(void)
+{
+    size_t start = 999;
+    size_t end = 999;
+
+    EXPECT(match_word("/mo", 3, &start, &end) == 1);
+    EXPECT(start == 1);
+    EXPECT(end == 3);
+
+    EXPECT(match_word("/", 1, &start, &end) == 1);
+    EXPECT(start == 1);
+    EXPECT(end == 1);
+
+    EXPECT(match_word("/mo x", 3, &start, &end) == 1);
+    EXPECT(end == 3);
+
+    /* The span runs from the name through the argument word ending at the cursor. */
+    EXPECT(match_word("/preset x", 9, &start, &end) == 1);
+    EXPECT(start == 1);
+    EXPECT(end == 9);
+    EXPECT(match_word("/preset ", 8, &start, &end) == 1);
+    EXPECT(end == 8);
+
+    EXPECT(match_word("/preset x", 8, &start, &end) == 0);
+    EXPECT(match_word("/compact @src", 13, &start, &end) == 0);
+    EXPECT(match_word("/zzz x", 6, &start, &end) == 0);
+    EXPECT(match_word("/mo", 2, &start, &end) == 0);
+    EXPECT(match_word("/new\nfoo", 8, &start, &end) == 0);
+    EXPECT(match_word("/home/x", 7, &start, &end) == 0);
+    EXPECT(match_word("hello", 5, &start, &end) == 0);
+    EXPECT(match_word("@foo", 4, &start, &end) == 0);
+    EXPECT(match_word("", 0, &start, &end) == 0);
+}
+
+static void expect_hint(const char *line, const char *expected)
+{
+    char *hint = slash_hint(line);
+
+    if (!expected)
+        EXPECT(hint == NULL);
+    else if (!hint)
+        FAIL("no hint for '%s', expected '%s'", line, expected);
+    else
+        EXPECT_STR_EQ(hint, expected);
+    free(hint);
+}
+
+static void test_hint_shows_argument_placeholder(void)
+{
+    expect_hint("/new", " [preset]");
+    expect_hint("/new ", "[preset]");
+    expect_hint("/new   ", "[preset]");
+    expect_hint("/preset", " [name]");
+    expect_hint("/clear", " [preset]");
+    expect_hint("/effort", " [level]");
+}
+
+static void test_hint_shows_later_argument_placeholder(void)
+{
+    expect_hint("/preset-save review ", "[tint]");
+    expect_hint("/preset-save review", NULL);
+    expect_hint("/preset-save review teal ", NULL);
+    expect_hint("/config theme ", "[value]");
+    expect_hint("/config  theme  ", "[value]");
+    expect_hint("/config catalog.url ", NULL);
+    expect_hint("/config zzz ", NULL);
+    expect_hint("/tasks kill ", "<id>... | all");
+    expect_hint("/tasks kill t1 ", NULL);
+}
+
+static void test_hint_stays_quiet_otherwise(void)
+{
+    expect_hint("/mo", NULL);
+    expect_hint("/pre", NULL);
+    expect_hint("/", NULL);
+    expect_hint("/zzz", NULL);
+    expect_hint("/zzz x", NULL);
+    expect_hint("/copy", NULL);
+    expect_hint("/copy ", NULL);
+    expect_hint("/model foo", NULL);
+    expect_hint("/new foo", NULL);
+}
+
+static void test_hint_ignores_non_commands(void)
+{
+    expect_hint("", NULL);
+    expect_hint("hello", NULL);
+    expect_hint("/home/x", NULL);
+    expect_hint("/mo\n", NULL);
+    expect_hint("/new\nfoo", NULL);
+}
+
 int main(void)
 {
-    /* Row-layout and row-presence assertions depend on these; the variables leak in from any
-     * hax parent or user environment. */
-    unsetenv("HAX_DISPLAY_WIDTH");
-    unsetenv("HAX_CONTEXT_LIMIT");
+    session_picker_set_runner(scripted_session_picker);
+    slash_completer_init(&slash_completer, &completion_state);
 
     test_dispatch_not_a_command();
     test_dispatch_unknown();
@@ -732,22 +862,32 @@ int main(void)
     test_dispatch_bad_usage();
     test_help_lists_commands_and_shortcuts();
     test_help_wraps_to_narrow_width();
-    test_session_prints_totals();
-    test_session_hides_unreported_rows();
-    test_session_shows_window_before_first_request();
-    test_session_marks_estimated_spend();
-    test_session_wraps_to_narrow_width();
-    test_new_clears_session_without_switching_preset();
-    test_clear_alias_runs_new();
-    test_new_with_preset_switches_then_clears();
+    test_new_requests_fresh_conversation();
+    test_new_with_preset_applies_then_resets();
     test_new_keeps_conversation_when_preset_fails();
-    test_clear_alias_takes_preset_too();
-    test_preset_save_routes_whole_argument();
+    test_preset_save_takes_name_and_tint();
+    test_selection_commands_reach_their_selectors();
     test_dispatch_trims_trailing_whitespace();
+    test_compact_passes_instructions();
     test_resume_cancelled_picker_keeps_newline_state();
     test_resume_selected_session_keeps_newline_state();
     test_resume_no_picker_repairs_newline_state();
     test_undo_fork_empty_conversation();
+    test_undo_fork_count_turns_back();
     test_compaction_seed_history_rules();
+    test_status_commands_reach_their_modules();
+    test_complete_names_and_aliases();
+    test_name_candidates_list_ambiguous_prefixes();
+    test_complete_preset_arguments();
+    test_complete_selection_arguments();
+    test_complete_config_arguments();
+    test_complete_preset_save_arguments();
+    test_complete_task_arguments();
+    test_complete_login_arguments();
+    test_completer_matches_word_at_cursor();
+    test_hint_shows_argument_placeholder();
+    test_hint_shows_later_argument_placeholder();
+    test_hint_stays_quiet_otherwise();
+    test_hint_ignores_non_commands();
     T_REPORT();
 }

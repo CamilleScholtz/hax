@@ -1,8 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* The harness's own contracts, currently t_tempdir() across fork(): a
- * child that creates a dir must clean it on exit, and a child's exit must
- * never touch the parent's dirs. Both children exit via exit(), not
- * _exit(), because the contract under test lives in an atexit handler. */
+/* Forked children exit via exit(), not _exit(): the t_tempdir() cleanup under test is an atexit
+ * handler. */
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,19 +39,17 @@ static void test_child_exit_leaves_parent_dirs(void)
 
 static void test_child_tempdir_cleaned_on_child_exit(void)
 {
-    /* Parent-owned dir created before the fork: the child inherits the
-     * parent's bookkeeping and must still clean its own dir on exit —
-     * while leaving this one alone. */
+    /* Parent-owned dir created before the fork: the child inherits the parent's bookkeeping and
+     * must still clean its own dir on exit — while leaving this one alone. */
     char *parent_dir = t_tempdir();
 
     int fds[2];
     EXPECT(pipe(fds) == 0);
     pid_t pid = fork_flushed();
     if (pid == 0) {
-        /* Snapshot the inherited path first: if t_tempdir() (wrongly)
-         * freed the inherited entries, its own strdup could reuse the
-         * storage and parent_dir would silently alias the child's dir —
-         * so compare against the copy, not just stat the pointer. */
+        /* Snapshot the inherited path first: if t_tempdir() (wrongly) freed the inherited entries,
+         * its own strdup could reuse the storage and parent_dir would silently alias the child's
+         * dir — so compare against the copy, not just stat the pointer. */
         char saved[256] = {0};
         snprintf(saved, sizeof(saved), "%s", parent_dir);
         char *dir = t_tempdir();
@@ -76,11 +72,10 @@ static void test_child_tempdir_cleaned_on_child_exit(void)
 
 static void test_child_cleans_unsearchable_tree(void)
 {
-    /* Tests may lock fixture dirs down to mode 0000 to provoke EACCES;
-     * cleanup must restore permissions first or it silently reverts to
-     * leaking — rm -rf alone cannot traverse the locked dir. Nested
-     * locked dirs pin the traversal order too: each dir must be
-     * chmod'ed before cleanup descends into it. */
+    /* Tests may lock fixture dirs down to mode 0000 to provoke EACCES; cleanup must restore
+     * permissions first or it silently reverts to leaking, since nothing can traverse the locked
+     * dir. Nested locked dirs pin the traversal order too: each dir must be chmod'ed before cleanup
+     * descends into it. */
     int fds[2];
     EXPECT(pipe(fds) == 0);
     pid_t pid = fork_flushed();
@@ -112,9 +107,9 @@ static void test_child_cleans_unsearchable_tree(void)
 
 static void test_cleanup_leaves_hard_linked_file_modes(void)
 {
-    /* A hard link inside a fixture shares its inode with the external
-     * path. Cleanup must not touch file modes while removing the fixture,
-     * or the external file's permissions get rewritten through the link. */
+    /* A hard link inside a fixture shares its inode with the external path. Cleanup must not touch
+     * file modes while removing the fixture, or the external file's permissions get rewritten
+     * through the link. */
     char *outside = t_tempdir(); /* parent-owned; survives the child */
     char file[256];
     snprintf(file, sizeof(file), "%s/keep", outside);
@@ -137,11 +132,94 @@ static void test_cleanup_leaves_hard_linked_file_modes(void)
     EXPECT((sb.st_mode & 0777) == 0400); /* untouched by child cleanup */
 }
 
+static void test_cleanup_does_not_follow_symlinks(void)
+{
+    char *outside = t_tempdir(); /* parent-owned; survives the child */
+    char file[256];
+    snprintf(file, sizeof(file), "%s/keep", outside);
+    int fd = open(file, O_CREAT | O_WRONLY, 0600);
+    EXPECT(fd >= 0 && close(fd) == 0);
+
+    pid_t pid = fork_flushed();
+    if (pid == 0) {
+        char *dir = t_tempdir();
+        char lnk[256];
+        snprintf(lnk, sizeof(lnk), "%s/lnk", dir);
+        exit(symlink(outside, lnk) != 0);
+    }
+    int st = 0;
+    EXPECT(waitpid(pid, &st, 0) == pid);
+    EXPECT(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    struct stat sb;
+    EXPECT(stat(file, &sb) == 0); /* the link went, not its target's contents */
+}
+
+static int path_is(const char *want)
+{
+    const char *path = getenv("PATH");
+    return path && strcmp(path, want) == 0;
+}
+
+static void test_path_replace_round_trips_unset(void)
+{
+    char *original = t_path_replace("/one:/two");
+    EXPECT(path_is("/one:/two"));
+
+    char *before_unset = t_path_replace(NULL);
+    EXPECT(getenv("PATH") == NULL);
+    EXPECT_STR_EQ(before_unset, "/one:/two");
+
+    /* Saved from an unset PATH: restore must unset again, not install "". */
+    char *from_unset = t_path_replace("/stub");
+    EXPECT(from_unset == NULL);
+    EXPECT(path_is("/stub"));
+    t_path_restore(from_unset);
+    EXPECT(getenv("PATH") == NULL);
+
+    t_path_restore(before_unset);
+    EXPECT(path_is("/one:/two"));
+    t_path_restore(original);
+}
+
+static void test_path_prepend_shadows_without_trailing_colon(void)
+{
+    char *original = t_path_replace("/one:/two");
+
+    char *before = t_path_prepend("/stub");
+    EXPECT(path_is("/stub:/one:/two"));
+    EXPECT_STR_EQ(before, "/one:/two");
+    t_path_restore(before);
+    EXPECT(path_is("/one:/two"));
+
+    /* Nothing to keep behind the stub: "/stub:" would also search the current directory. */
+    char *before_unset = t_path_replace(NULL);
+    char *from_unset = t_path_prepend("/stub");
+    EXPECT(from_unset == NULL);
+    EXPECT(path_is("/stub"));
+    t_path_restore(from_unset);
+    EXPECT(getenv("PATH") == NULL);
+    t_path_restore(before_unset);
+
+    char *before_empty = t_path_replace("");
+    char *from_empty = t_path_prepend("/stub");
+    EXPECT(path_is("/stub"));
+    EXPECT_STR_EQ(from_empty, "");
+    t_path_restore(from_empty);
+    EXPECT(path_is(""));
+    t_path_restore(before_empty);
+
+    EXPECT(path_is("/one:/two"));
+    t_path_restore(original);
+}
+
 int main(void)
 {
     test_child_exit_leaves_parent_dirs();
     test_child_tempdir_cleaned_on_child_exit();
     test_child_cleans_unsearchable_tree();
     test_cleanup_leaves_hard_linked_file_modes();
+    test_cleanup_does_not_follow_symlinks();
+    test_path_replace_round_trips_unset();
+    test_path_prepend_shadows_without_trailing_colon();
     T_REPORT();
 }

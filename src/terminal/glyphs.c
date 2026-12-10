@@ -15,17 +15,17 @@
 #include "text/width.h"
 
 static const char *const UTF8_GLYPHS[GLYPH_COUNT] = {
-    [GLYPH_PROMPT] = "❯",          [GLYPH_USER_GUTTER] = "▌",    [GLYPH_BANNER_GUTTER] = "▌",
-    [GLYPH_SEPARATOR] = "·",       [GLYPH_TOOL_FIRST] = "┌",     [GLYPH_TOOL_BODY] = "│",
-    [GLYPH_TOOL_LAST] = "└",       [GLYPH_TOOL_MARKER] = "›",    [GLYPH_PICKER_SEARCH] = "⌕",
-    [GLYPH_PICKER_SELECTED] = "→", [GLYPH_PICKER_CURRENT] = "✓",
+    [GLYPH_PROMPT] = "❯",        [GLYPH_USER_GUTTER] = "▌",     [GLYPH_BANNER_GUTTER] = "▌",
+    [GLYPH_SEPARATOR] = "·",     [GLYPH_TOOL_FIRST] = "┌",      [GLYPH_TOOL_BODY] = "│",
+    [GLYPH_TOOL_LAST] = "└",     [GLYPH_TOOL_MARKER] = "›",     [GLYPH_TOOL_OPEN] = "╵",
+    [GLYPH_PICKER_SEARCH] = "⌕", [GLYPH_PICKER_SELECTED] = "→", [GLYPH_PICKER_CURRENT] = "✓",
 };
 
 static const char *const ASCII_GLYPHS[GLYPH_COUNT] = {
-    [GLYPH_PROMPT] = ">",          [GLYPH_USER_GUTTER] = "|",    [GLYPH_BANNER_GUTTER] = "|",
-    [GLYPH_SEPARATOR] = "|",       [GLYPH_TOOL_FIRST] = "+",     [GLYPH_TOOL_BODY] = "|",
-    [GLYPH_TOOL_LAST] = "+",       [GLYPH_TOOL_MARKER] = ">",    [GLYPH_PICKER_SEARCH] = "/",
-    [GLYPH_PICKER_SELECTED] = ">", [GLYPH_PICKER_CURRENT] = "*",
+    [GLYPH_PROMPT] = ">",        [GLYPH_USER_GUTTER] = "|",     [GLYPH_BANNER_GUTTER] = "|",
+    [GLYPH_SEPARATOR] = "|",     [GLYPH_TOOL_FIRST] = "+",      [GLYPH_TOOL_BODY] = "|",
+    [GLYPH_TOOL_LAST] = "+",     [GLYPH_TOOL_MARKER] = ">",     [GLYPH_TOOL_OPEN] = "'",
+    [GLYPH_PICKER_SEARCH] = "/", [GLYPH_PICKER_SELECTED] = ">", [GLYPH_PICKER_CURRENT] = "*",
 };
 
 static const char *const UTF8_SPINNER[] = {"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"};
@@ -62,10 +62,8 @@ static const struct glyph_entry GLYPH_ENTRIES[] = {
 };
 
 static const struct glyph_entry TOOL_GUTTER_ENTRIES[] = {
-    {GLYPH_TOOL_FIRST, "first"},
-    {GLYPH_TOOL_BODY, "body"},
-    {GLYPH_TOOL_LAST, "last"},
-    {GLYPH_TOOL_MARKER, "marker"},
+    {GLYPH_TOOL_FIRST, "first"},   {GLYPH_TOOL_BODY, "body"}, {GLYPH_TOOL_LAST, "last"},
+    {GLYPH_TOOL_MARKER, "marker"}, {GLYPH_TOOL_OPEN, "open"},
 };
 
 static const struct glyph_entry PICKER_ENTRIES[] = {

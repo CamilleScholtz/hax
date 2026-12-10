@@ -359,6 +359,8 @@ static int buffered_request(const char *url, const char *const *headers, const c
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, HTTP_USER_AGENT);
+    /* The empty string offers every encoding this libcurl can decode. */
+    curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
     if (header_list)
         curl_easy_setopt(curl, CURLOPT_HTTPHEADER, header_list);
     if (body) {
@@ -419,6 +421,17 @@ int http_get(const char *url, const char *const *headers, long timeout_s, long m
 {
     return buffered_request(url, headers, NULL, NULL, 0, timeout_s, max_bytes, tick, tick_user, 0,
                             out, status_out);
+}
+
+int http_get_any_status(const char *url, const char *const *headers, long timeout_s, long max_bytes,
+                        http_tick_cb tick, void *tick_user, char **out, long *status_out)
+{
+    long status = 0;
+    int result = buffered_request(url, headers, NULL, NULL, 0, timeout_s, max_bytes, tick,
+                                  tick_user, 1, out, &status);
+    if (status_out)
+        *status_out = result == 0 ? status : 0;
+    return result;
 }
 
 int http_post_json(const char *url, const char *const *headers, const char *body, size_t body_len,

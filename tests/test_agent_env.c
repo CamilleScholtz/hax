@@ -141,27 +141,6 @@ static int sandbox_chdir(struct sandbox *sandbox, const char *relative_path)
         }                                                                                          \
     } while (0)
 
-/* Replace $PATH with a single directory, returning the previous value (NULL if
- * it was unset) for env_path_restore. Command probing must see the sandbox
- * only, or real /usr/bin tools would drift into the expected line. */
-static char *env_path_set(const char *dir)
-{
-    const char *prev = getenv("PATH");
-    char *saved = prev ? xstrdup(prev) : NULL;
-    setenv("PATH", dir, 1);
-    return saved;
-}
-
-static void env_path_restore(char *saved)
-{
-    if (saved) {
-        setenv("PATH", saved, 1);
-        free(saved);
-    } else {
-        unsetenv("PATH");
-    }
-}
-
 /* ---------- Environment section ---------- */
 
 static void test_environment_present_by_default(void)
@@ -307,7 +286,8 @@ static void test_commands_line_lists_present(void)
     sandbox_stage_command(&s, "bin", "rg");
     sandbox_stage_command(&s, "bin", "jq");
     char *bin = sandbox_path(&s, "bin");
-    char *saved = env_path_set(bin);
+    /* The sandbox alone: real /usr/bin tools on PATH would drift into the expected line. */
+    char *saved = t_path_replace(bin);
     free(bin);
 
     char *suffix = agent_env_build_suffix("m");
@@ -318,7 +298,7 @@ static void test_commands_line_lists_present(void)
         free(suffix);
     }
 
-    env_path_restore(saved);
+    t_path_restore(saved);
     sandbox_free(&s);
 }
 
@@ -330,7 +310,7 @@ static void test_commands_line_omitted_when_none(void)
     /* Empty (but valid) PATH dir → none of the probed commands present. */
     sandbox_mkdir(&s, "empty-bin");
     char *empty_bin = sandbox_path(&s, "empty-bin");
-    char *saved = env_path_set(empty_bin);
+    char *saved = t_path_replace(empty_bin);
     free(empty_bin);
 
     char *suffix = agent_env_build_suffix("m");
@@ -341,7 +321,7 @@ static void test_commands_line_omitted_when_none(void)
         free(suffix);
     }
 
-    env_path_restore(saved);
+    t_path_restore(saved);
     sandbox_free(&s);
 }
 
@@ -357,7 +337,7 @@ static void test_commands_line_skips_relative_path_entries(void)
     SANDBOX_CHDIR(&s, ".");
     /* Drop the fake straight into cwd, no subdir — `.` resolves here. */
     sandbox_stage_command(&s, ".", "rg");
-    char *saved = env_path_set(".");
+    char *saved = t_path_replace(".");
 
     char *suffix = agent_env_build_suffix("m");
     EXPECT(suffix != NULL);
@@ -368,7 +348,7 @@ static void test_commands_line_skips_relative_path_entries(void)
         free(suffix);
     }
 
-    env_path_restore(saved);
+    t_path_restore(saved);
     sandbox_free(&s);
 }
 
@@ -385,7 +365,7 @@ static void test_commands_line_ignores_directories(void)
     sandbox_mkdir(&s, "bin/rg");
     sandbox_stage_command(&s, "bin", "jq");
     char *bin = sandbox_path(&s, "bin");
-    char *saved = env_path_set(bin);
+    char *saved = t_path_replace(bin);
     free(bin);
 
     char *suffix = agent_env_build_suffix("m");
@@ -397,7 +377,7 @@ static void test_commands_line_ignores_directories(void)
         free(suffix);
     }
 
-    env_path_restore(saved);
+    t_path_restore(saved);
     sandbox_free(&s);
 }
 
@@ -414,7 +394,7 @@ static void test_commands_line_preserves_canonical_order(void)
     sandbox_stage_command(&s, "bin", "rg");
     sandbox_stage_command(&s, "bin", "gh");
     char *bin = sandbox_path(&s, "bin");
-    char *saved = env_path_set(bin);
+    char *saved = t_path_replace(bin);
     free(bin);
 
     char *suffix = agent_env_build_suffix("m");
@@ -427,7 +407,7 @@ static void test_commands_line_preserves_canonical_order(void)
         free(suffix);
     }
 
-    env_path_restore(saved);
+    t_path_restore(saved);
     sandbox_free(&s);
 }
 
@@ -640,64 +620,57 @@ static void test_skills_with_description_sorted(void)
     sandbox_free(&s);
 }
 
-static void test_skills_crlf_frontmatter(void)
+static void test_skills_long_description_clamped(void)
 {
+    /* Each codepoint follows prefix_len ASCII bytes; one crossing the limit is dropped whole. */
+    static const struct {
+        const char *name;
+        int prefix_len;
+        const char *codepoint;
+        int kept;
+    } cases[] = {
+        {"fits", 1022, "\xC3\xA9", 1},
+        {"two", 1023, "\xC3\xA9", 0},
+        {"three_early", 1022, "\xE2\x82\xAC", 0},
+        {"three_late", 1023, "\xE2\x82\xAC", 0},
+        {"four", 1021, "\xF0\x9F\x98\x80", 0},
+    };
     struct sandbox s;
     sandbox_init(&s);
-    /* Files checked out on Windows-style line endings have CRLF
-     * everywhere, including the opening `---` fence. The closer already
-     * accepts \r — verify the opener does too, otherwise the description
-     * silently goes missing for these files. */
-    const char body[] = "---\r\ndescription: from crlf\r\n---\r\nbody\r\n";
-    sandbox_write_bytes(&s, ".agents/skills/crlf/SKILL.md", body, sizeof(body) - 1);
+    char long_line[1100];
+    memset(long_line, 'x', sizeof(long_line) - 1);
+    long_line[sizeof(long_line) - 1] = '\0';
+    char *content = xasprintf("---\ndescription: >\n  %s\n---\n", long_line);
+    sandbox_write(&s, ".agents/skills/ascii/SKILL.md", content);
+    free(content);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char *path = xasprintf(".agents/skills/%s/SKILL.md", cases[i].name);
+        content = xasprintf("---\ndescription: %.*s%s tail\n---\n", cases[i].prefix_len, long_line,
+                            cases[i].codepoint);
+        sandbox_write(&s, path, content);
+        free(content);
+        free(path);
+    }
     SANDBOX_CHDIR(&s, ".");
     setenv("HAX_NO_ENV", "1", 1);
+
     char *suffix = agent_env_build_suffix("m");
     EXPECT(suffix != NULL);
     if (suffix) {
-        EXPECT(contains(suffix, "- crlf: from crlf (~/.agents/skills/crlf/SKILL.md)"));
+        char *expected = xasprintf("- ascii: %.1024s (~/.agents/skills/ascii/SKILL.md)", long_line);
+        EXPECT(contains(suffix, expected));
+        free(expected);
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            expected = xasprintf("- %s: %.*s%s (~/.agents/skills/%s/SKILL.md)", cases[i].name,
+                                 cases[i].prefix_len, long_line,
+                                 cases[i].kept ? cases[i].codepoint : "", cases[i].name);
+            if (!contains(suffix, expected))
+                FAIL("%s: description not clamped at a codepoint boundary", cases[i].name);
+            free(expected);
+        }
         free(suffix);
     }
     unsetenv("HAX_NO_ENV");
-    sandbox_free(&s);
-}
-
-static void test_skills_unterminated_frontmatter_omits_description(void)
-{
-    struct sandbox s;
-    sandbox_init(&s);
-    sandbox_write(&s, ".agents/skills/broken/SKILL.md", "---\ndescription: incomplete\n");
-    SANDBOX_CHDIR(&s, ".");
-    setenv("HAX_NO_ENV", "1", 1);
-
-    char *suffix = agent_env_build_suffix("m");
-    EXPECT(suffix != NULL);
-    if (suffix) {
-        EXPECT(contains(suffix, "- broken (~/.agents/skills/broken/SKILL.md)"));
-        EXPECT(!contains(suffix, "- broken:"));
-        free(suffix);
-    }
-    sandbox_free(&s);
-}
-
-static void test_skills_block_description_falls_back_to_name(void)
-{
-    struct sandbox s;
-    sandbox_init(&s);
-    sandbox_write(&s, ".agents/skills/block/SKILL.md",
-                  "---\ndescription: |-\n  multiline description\n---\n");
-    sandbox_write(&s, ".agents/skills/literal/SKILL.md", "---\ndescription: \"|\"\n---\n");
-    SANDBOX_CHDIR(&s, ".");
-    setenv("HAX_NO_ENV", "1", 1);
-
-    char *suffix = agent_env_build_suffix("m");
-    EXPECT(suffix != NULL);
-    if (suffix) {
-        EXPECT(contains(suffix, "- block (~/.agents/skills/block/SKILL.md)"));
-        EXPECT(!contains(suffix, "- block:"));
-        EXPECT(contains(suffix, "- literal: | (~/.agents/skills/literal/SKILL.md)"));
-        free(suffix);
-    }
     sandbox_free(&s);
 }
 
@@ -1019,7 +992,8 @@ static void test_subagents_follow_task_guidance(void)
         EXPECT(contains(suffix, "# Subagents"));
         EXPECT(contains(suffix, "only when the user asks"));
         EXPECT(contains(suffix, "task_wait"));
-        EXPECT(!contains(suffix, "--preset"));
+        EXPECT(contains(suffix, "`--preset <name>`"));
+        EXPECT(!contains(suffix, "Presets:"));
         const char *background_tasks = strstr(suffix, "# Background tasks");
         const char *subagents = strstr(suffix, "# Subagents");
         const char *environment = strstr(suffix, "# Environment");
@@ -1067,7 +1041,7 @@ static void test_subagent_presets_are_filtered_and_sorted(void)
     char *suffix = agent_env_build_suffix("m");
     EXPECT(suffix != NULL);
     if (suffix) {
-        EXPECT(contains(suffix, "Presets (select with `--preset <name>`):\n"
+        EXPECT(contains(suffix, "Presets:\n"
                                 "- alpha: quick answers\n- review: code review stance\n"));
         EXPECT(!contains(suffix, "zeta"));
         EXPECT(!contains(suffix, "typo"));
@@ -1091,8 +1065,7 @@ static void test_subagent_preset_heading_requires_valid_role(void)
     char *suffix = agent_env_build_suffix("m");
     EXPECT(suffix != NULL);
     if (suffix) {
-        EXPECT(!contains(suffix, "Presets ("));
-        EXPECT(!contains(suffix, "--preset"));
+        EXPECT(!contains(suffix, "Presets:"));
         free(suffix);
     }
     config_load(NULL);
@@ -1125,9 +1098,7 @@ int main(void)
 
     test_skills_none();
     test_skills_with_description_sorted();
-    test_skills_crlf_frontmatter();
-    test_skills_unterminated_frontmatter_omits_description();
-    test_skills_block_description_falls_back_to_name();
+    test_skills_long_description_clamped();
     test_skills_no_frontmatter_falls_back_to_dir();
     test_skills_dir_without_skill_md_skipped();
     test_skills_global_root();

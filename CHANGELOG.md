@@ -13,52 +13,196 @@ notes (see [docs/releasing.md](docs/releasing.md)).
   roles, terminal palette/truecolor values, attributes, backgrounds, and model-output tints.
   Separate glyph themes include prompt and message gutters, tool/picker marks, and spinner frames
   with UTF-8 and ASCII defaults.
-- A resumed one-shot run no longer requires a prompt: `hax --resume=ID -p` (or `--json`)
-  continues the conversation from where it stopped, including after an interrupt or pause.
-- `hax --json` (implies `-p`) streams the run as JSON lines on stdout for orchestrators and
-  scripts: the conversation records in the session-file schema as they are appended, closed by a
-  `result` record with the outcome, final text, cost, and session id. Plain `-p` output is
-  unchanged. The session-file format is now documented as a supported read surface. See
-  [docs/sessions.md](docs/sessions.md).
-- `/login` for the codex provider now offers a browser flow (authorization code with PKCE through
-  a `localhost` redirect) alongside device login, for organizations that block the device flow.
-  Device login remains the ssh-friendly path. See [docs/providers.md](docs/providers.md#codex).
-- Provider blocks accept `metadata_api` to pick the `/models` dialect (`openai` or `anthropic`)
-  independently of the request protocol, for proxies that pair one with the other. Mixed-protocol
-  gateways now authenticate metadata requests correctly even when models are rerouted across
-  protocol families. See [docs/providers.md](docs/providers.md#custom-providers).
-- `sort_models` and `catalog_id` now work in every provider's config block, not only custom
-  ones; `providers.openai.sort_models`, for example, keeps the picker in server order.
-- `extra_headers` values accept `{session_id}`, the conversation's stable id, for gateways that
-  route or cache by session. Headers hax sends by default can now be overridden by name or removed
-  with an empty value. See [docs/providers.md](docs/providers.md#request-passthrough).
-- OpenRouter requests carry the conversation id as `x-session-id`, OpenRouter's sticky-routing
-  key, which also groups a conversation's generations in its activity view.
+- Terminals that show program status (OSC 7501) now see whether hax is working, waiting for you,
+  done, or failed, and can mark the tab that needs you. The new `program_status` setting turns this
+  off.
+- `hax --usage` prints account usage without starting the REPL: for every provider with credentials
+  that reports usage, or for the one `--provider` or `--preset` names. It exits nonzero when a
+  report fails.
+- `hax -p` accepts piped input alongside a prompt and adds it as context, as in
+  `gh pr diff 123 | hax -p "any issues?"`.
 
 ### Changed
 
-- One-shot runs now stop cleanly on signals instead of dying mid-flight. SIGINT/SIGTERM
-  interrupts like the REPL's double Esc — running tools are killed, completed work is saved,
-  `--json` still closes with a `result` record, exit status 130 — and a second signal kills the
-  process at once. SIGUSR1 pauses like a single Esc: work in flight finishes and the run stops
-  at the next turn boundary. See [docs/usage.md](docs/usage.md#cli-modes).
-- `max_turns` now also bounds one-shot runs, which previously stopped only at a built-in limit.
-  The default is now spelled `auto` (interactive unlimited, one-shot 100); `0` still means the
-  same.
-- Token counts are decimal everywhere, unlike byte sizes, which keep 1024-base suffixes. The
-  stats line, `/session`, and the `/model` picker agree ("200k" for a 200000-token window rather
-  than "195k"), and `context_limit` and catalog `limit` fields written with suffixes now parse
-  decimally: `"272k"` means 272000 tokens.
-- `catalog.models` overrides now beat metadata the provider reports live, and blocks may be keyed
-  by the runtime provider id, so codex models can be overridden separately from `openai`. This
-  allows raising codex's served context window per model; the `/model` picker shows the sanctioned
-  ceiling ("272k context (up to 872k)"). See [docs/providers.md](docs/providers.md#codex).
-- Skill discovery now follows the cross-agent `.agents/skills` convention: project skills are
-  collected from the current directory up to the repository root, as `AGENTS.md` already was, and
-  `~/.agents/skills` is read alongside `~/.config/hax/skills`. Skills installed globally by other
-  tools work in hax without being copied or symlinked, and running hax from a subdirectory no
-  longer hides skills defined at the project root. The nearest match for a name wins. See
+- The shorter default system prompt emphasizes focused, readable changes and reviews that lead
+  with findings. It leaves the choice of checks to the task and your project's guidance.
+- The `edit` tool can also make several replacements to one file in a call, applied in order and
+  all or none. Models that made one edit per turn, GPT models especially, now change a file in
+  fewer turns, and models that edited through Python scripts edit natively, so you see diffs.
+- Prompt guidance favors separate tool calls over unrelated shell commands chained into one, so
+  each step shows on its own in the conversation and is easier to follow and steer.
+- The bell rings only when hax finishes or stops after the terminal window lost focus; in tmux,
+  that needs `set -g focus-events on`. `notify: bel` rings every time, as before. The bell also
+  replaces the desktop notification some terminals got before; `notify: osc9` brings that back, now
+  with a preview of the answer.
+
+### Fixed
+
+- `/usage` on `opencode-go` says when the API key has no Go subscription, instead of a generic
+  fetch failure.
+- Compaction recovers when a reply fills the context window, as on a local server with a small
+  context, instead of failing with "response incomplete: length".
+
+## [0.7.0] - 2026-11-12
+
+### Added
+
+- Man pages for offline reference: `man hax` for usage, plus `hax-config(5)`, `hax-sessions(5)`,
+  and `hax-providers(7)`. Packages and source builds install them; the prebuilt binaries do not.
+
+### Changed
+
+- A persistent, live-updating area below the conversation keeps the spinner, elapsed time, and
+  status visible while hax works, even as answers stream and tools run. Pause requests show up
+  immediately, and activity labels change without flickering.
+- Compaction can now recover conversations that already exceed the context limit. Both `/compact`
+  and automatic compaction can summarize a shortened copy, sacrificing older detail first when
+  the full conversation will not fit. With automatic compaction enabled, hax tries to recover from
+  context-overflow errors and continue, even when the server's context size is unknown.
+- Automatic compaction accounts for new tool output and your next message, and leaves room for
+  the summary on small context windows. It runs only when the conversation continues, avoiding
+  unnecessary summaries after a finished reply. Repeated failures suspend automatic compaction
+  instead of retrying indefinitely; one-shot runs now report failures on stderr.
+- Esc lets a compaction whose summary has started finish before pausing; a second Esc cancels it.
+  If compaction ran for a message you just sent, pausing returns that message to the prompt unsent.
+  In one-shot mode, SIGUSR1 likewise lets compaction finish, or pauses immediately if the model
+  has not started answering.
+- Prompt polish: slash-command hints wait until you pause typing, pasted or edited prompts no
+  longer leave empty rows from surrounding whitespace, and quitting removes the empty prompt.
+  Prompt indentation is preserved; whitespace-only input is treated as empty.
+- `/provider` and its completion offer `openai-compatible` and `anthropic-compatible` only once
+  their base URL is configured.
+- Subagent guidance now always explains `--preset <name>`, so the model need not discover how to
+  use a preset you request by name, even when none of your presets has a description.
+- The llama.cpp provider now defaults to port 9931, matching `llama-server` since v0.7.0.
+  For an older server, set `HAX_LLAMACPP_PORT=8080` or `providers.llamacpp.port`.
+
+## [0.6.1] - 2026-10-15
+
+### Added
+
+- Releases now include a prebuilt macOS binary for Apple Silicon. It needs only libraries that
+  ship with macOS, so it runs without Homebrew.
+
+### Changed
+
+- The prebuilt Linux binaries are a quarter of their former size, about 2 MB, by bundling a
+  libcurl built with only what hax needs.
+
+### Fixed
+
+- OpenAI and Codex models no longer have to fill in every optional tool parameter. GPT-6 models
+  could hang or run unrequested commands, and had to set a bash timeout on every call, often far
+  above the two-minute default after which long commands move to the background.
+- The prebuilt Linux binaries connect over HTTPS on openSUSE and other distributions that keep
+  their CA bundle somewhere other than `/etc/ssl/certs/ca-certificates.crt`, instead of failing
+  every request with "Problem with the SSL CA cert".
+
+## [0.6.0] - 2026-10-09
+
+### Added
+
+- DeepSeek provider (`deepseek`): set `DEEPSEEK_API_KEY`; `/usage` shows the account balance. See
+  [docs/providers.md](docs/providers.md#deepseek) for pricing and privacy caveats.
+- Shell-like Tab completion for `/` commands and their arguments, including model ids and config
+  keys and values. Press Tab again to list matches; a dim hint shows the next argument.
+- `/provider <id>`, `/model <id>`, and `/effort <level>` switch directly without a picker.
+  `/model <id>` also works when the provider cannot list models; `/provider <id>` uses its default
+  model, or leaves it unset until you choose one.
+- Preset shorthand: `hax review` means `hax --preset review`; it also works with `-p`.
+- Built-in pickers support Ctrl-J/Ctrl-K to move the selection and Ctrl-W or Alt-Backspace to
+  delete a query word, matching fzf.
+- `reasoning_required` provider setting for Chat Completions proxies that require a reasoning
+  field even when empty; `auto` follows the model catalog.
+
+### Changed
+
+- One-shot runs are now unlimited by default, rather than stopping after 100 model round-trips.
+  `max_turns` defaults to `0` in both modes; `auto` is no longer accepted. Set a positive number
+  to keep a limit.
+- Custom providers must now set `catalog_id` explicitly (for example `"catalog_id": "groq"`)
+  to retain models.dev pricing and context metadata. Local servers and proxies without one never
+  trigger a catalog download. See [docs/providers.md](docs/providers.md#custom-providers).
+- `HAX_REASONING_ROUNDTRIP` is renamed `HAX_OPENAI_REASONING_ROUNDTRIP` for consistency with the
+  other `openai-compatible` environment variables; the old name is no longer read.
+- `/session` totals survive resume and include undone user turns and retried requests. The report
+  shows tokens per model, undone turns, and inherited fork context separately from the fork's own
+  usage. Resume also restores the last user turn's stats line.
+- Session files are append-only: `/undo` records the cut instead of truncating the file. Scripts
+  reading sessions should handle the new records described in [docs/sessions.md](docs/sessions.md).
+- Prompt history (Up, Ctrl-R) is now scoped to the working directory, beside its session files.
+  The old global `~/.local/state/hax/history` is no longer read; prompts from other projects no
+  longer appear in recall.
+- Chat Completions providers replay reasoning by default in the field the server streamed,
+  preserving thinking models' earlier reasoning on custom and local servers, including Ollama.
+  `reasoning_roundtrip` accepts `auto`, `off`, or a field name; `on` now means `auto`, not always
+  `reasoning_content`.
+- `/model` and `/effort` briefly wait for catalog refreshes to show pricing and context metadata
+  on a cold cache. Model listings and catalog downloads now use compression.
+- The "enter to continue" hint appears inside the prompt after a pause or interruption;
+  continuing no longer leaves an empty prompt row.
+- Tool headers wrap long arguments instead of dropping them. Collapsed rows preserve suffixes
+  such as line ranges and identify `task_wait` targets on resume.
+- Collapsed bash previews cover read-only git commands (`log`, `show`, `diff`, `status`, `blame`)
+  and tolerate separators such as `echo ---` between searches.
+- Model guidance favors native tools for ordinary file operations and reserves backgrounding for
+  useful concurrent work rather than an immediate wait.
+
+### Fixed
+
+- DeepSeek models on OpenCode Go and Zen no longer fail mid-task with missing `reasoning_content`.
+  Models whose catalog entry names a reasoning field now receive it even when empty.
+- Multi-line YAML skill descriptions, including `>` and `|` block scalars, are read in full
+  instead of being dropped or cut off.
+- Background task completion notes distinguish "output pending" from "nothing to collect";
+  `task_wait` on a collected task returns its final status instead of `no such task`.
+- Quitting or switching conversations no longer adds a shutdown delay for each running background
+  task. Fast turns no longer wait half a second for the keep-awake helper, and bash commands
+  cancelled just after launch respond to SIGTERM without waiting for SIGKILL.
+- Credential updates preserve `auth.json` symlinks and no longer lose concurrent changes made
+  through different links to the same file.
+- Theme colors are more legible, especially quiet text in `light` and the `rose` tint in `dark`.
+
+## [0.5.0] - 2026-09-04
+
+### Added
+
+- `hax --json` (implies `-p`) streams new conversation records as JSONL, followed by a `result`
+  record with the outcome, final text, cost, and session id. Plain `-p` output is unchanged, and
+  the session-file schema is now a supported read surface. See [docs/sessions.md](docs/sessions.md).
+- A resumed one-shot run no longer requires a prompt: `hax --resume=ID -p` (or `--json`)
+  continues from where the conversation stopped.
+- Codex `/login` now offers a local-browser OAuth flow for organizations that block device login;
+  the device flow remains available for ssh sessions. See [docs/providers.md](docs/providers.md#codex).
+- Provider blocks accept `metadata_api` to select the `/models` protocol independently of the
+  request protocol. All user-facing providers now also honor per-provider `sort_models` and
+  `catalog_id` settings. See [docs/providers.md](docs/providers.md#custom-providers).
+- `extra_headers` can override or remove provider defaults and interpolate the stable
+  `{session_id}` for gateways that route or cache by conversation. See
+  [docs/providers.md](docs/providers.md#request-passthrough).
+
+### Changed
+
+- Anthropic-protocol models on OpenCode Zen/Go and `anthropic-compatible` endpoints now use prompt
+  caching and choose adaptive or budget thinking from model metadata, as first-party Anthropic now
+  does. `thinking_mode` adds `auto` (the default) and `prefer-adaptive`.
+- One-shot runs stop cleanly on signals: SIGINT or SIGTERM interrupts the run with status 130,
+  while SIGUSR1 pauses at the next turn boundary. Completed work remains resumable, `--json`
+  emits a final result when possible, and a second signal still kills immediately. See
+  [docs/usage.md](docs/usage.md#cli-modes).
+- `max_turns` now bounds one-shot runs as well as interactive turns. Its default is `auto`:
+  unlimited interactively and 100 in one-shot mode.
+- Token counts and their `k`/`m` config suffixes now use decimal units; byte sizes remain
+  1024-based. For example, `context_limit: "272k"` means 272000 tokens.
+- `catalog.models` overrides now take precedence over live provider metadata and may be scoped by
+  runtime provider id. This allows codex context overrides without changing OpenAI metadata; the
+  model picker shows both the served window and its reported ceiling. See
+  [docs/providers.md](docs/providers.md#codex).
+- Skill discovery now searches `.agents/skills` from the current directory to the repository root,
+  then `~/.config/hax/skills` and `~/.agents/skills`; the nearest same-named skill wins. See
   [docs/usage.md](docs/usage.md#project-instructions-and-context).
+- Provider routing and prompt-cache keys now remain stable for a conversation across restarts.
+  OpenRouter sends this id as `x-session-id`, and `/new` starts with a fresh id.
 - The first-party `openai`, `anthropic`, and `openrouter` providers pin their protocol along
   with their endpoint: `providers.<id>.api` now warns instead of switching the wire. Use
   `model_apis` for per-model protocols, or a custom provider.
@@ -68,21 +212,15 @@ notes (see [docs/releasing.md](docs/releasing.md)).
 
 ### Fixed
 
-- OpenCode Zen and Go requests now send the `x-opencode-session` header the gateway requires;
-  Requests without it may error starting 2026-09-06.
-- The session key sent to providers for routing and prompt caching now follows the conversation
-  rather than the process: a resumed conversation keeps its cache, and `/new` starts fresh.
-- Interactively resuming an interrupted conversation (`--resume`, `-c`, `/resume`) now shows the
-  resume hint and accepts the empty-Enter continue, which previously worked only within the
-  interrupted process.
-- OpenCode Go usage-window limits now surface immediately instead of triggering retries that cannot
-  succeed before the window resets.
-- Skill discovery now ignores descriptions from unterminated YAML frontmatter or unsupported block
-  scalars instead of advertising incomplete metadata.
-- Chat Completions streams now detect upstream provider failures signaled through the finish
-  reason (including OpenRouter's `error` and `network_error` sentinels), retry them like other
-  transient failures, and surface an error once retries are exhausted. Previously such streams
-  rendered as empty successful responses.
+- OpenCode Zen and Go now send the required `x-opencode-session` header; requests without it may
+  fail starting 2026-09-06.
+- Chat Completions streams now retry upstream failures signaled through `error` or `network_error`
+  finish reasons and report an error after retries, instead of returning an empty success.
+- Interactively resumed interrupted conversations now show the resume hint and accept empty Enter
+  to continue.
+- OpenCode Go usage-window limits now surface immediately instead of triggering futile retries.
+- The retry indicator shows the active attempt after backoff instead of remaining at
+  "retrying in 1s" while the request is in flight.
 
 ## [0.4.0] - 2026-08-22
 

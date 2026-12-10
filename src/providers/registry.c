@@ -15,6 +15,7 @@
 #include "providers/codex.h"
 #include "providers/codex_auth.h"
 #include "providers/codex_settings.h"
+#include "providers/deepseek.h"
 #include "providers/http_provider.h"
 #include "providers/llamacpp.h"
 #include "providers/mock.h"
@@ -43,7 +44,9 @@ static const struct provider_def DEFS[] = {
         /* The official client sends the catalog's per-model verbosity default, "low" for
          * effectively every served model; hax sends it flat rather than plumbing the flag. */
         .extra_body = "{\"text\": {\"verbosity\": \"low\"}}",
-        /* Models the backend routes only to the official CLI check both identities. */
+        /* Backend routing can depend on client identity, so present as the official CLI: some
+         * models once failed unless both headers named it. Keep the version close to current;
+         * see "Version pins" in docs/releasing.md. */
         .extra_headers = "{\"originator\": \"codex_cli_rs\","
                          " \"User-Agent\": \"codex_cli_rs/0.144.1 hax/" HAX_VERSION "\"}",
         .probe_model = codex_probe_model,
@@ -69,8 +72,8 @@ static const struct provider_def DEFS[] = {
         .pinned = 1,
         .api_key_env = "ANTHROPIC_API_KEY",
         .catalog_id = "anthropic",
-        .cache = "on",
-        .thinking_mode = "adaptive",
+        /* Every Claude since 4.6 thinks adaptively, so a model the catalog lacks yet does too. */
+        .thinking_mode = "prefer-adaptive",
         .strict_signatures = 1,
     },
     {
@@ -114,6 +117,19 @@ static const struct provider_def DEFS[] = {
         .extra_headers = OPENCODE_HEADERS,
         .query_usage = opencode_go_query_usage,
     },
+    {
+        .id = "deepseek",
+        .base_url = "https://api.deepseek.com",
+        .pinned = 1,
+        .api_key_env = "DEEPSEEK_API_KEY",
+        .catalog_id = "deepseek",
+        /* Thinking mode answers 400 when a tool loop's assistant messages come back without
+         * reasoning_content, even when the model produced none. */
+        .reasoning_roundtrip = "reasoning_content",
+        .reasoning_required = 1,
+        .parse_model = deepseek_parse_model,
+        .query_usage = deepseek_query_usage,
+    },
     /* Local servers. */
     {
         /* Dot-free so the id names its providers.llamacpp config block ('.' is the config key
@@ -121,8 +137,7 @@ static const struct provider_def DEFS[] = {
         .id = "llamacpp",
         .display_name = "llama.cpp",
         .base_url = "http://127.0.0.1:{port}/v1",
-        /* Interleaved-thinking models can leak tool calls into reasoning unless prior
-         * reasoning returns through llama-server's reasoning_content field. */
+        /* llama-server reads prior reasoning only from `reasoning_content`. */
         .reasoning_roundtrip = "reasoning_content",
         /* Prompt-prefill progress for big local prompts; the parser always understands the
          * reply, so only the request member needs declaring. */
@@ -142,13 +157,13 @@ static const struct provider_def DEFS[] = {
         .id = "ollama",
         .base_url = "http://127.0.0.1:{port}/v1",
         .port = 11434,
-        /* ollama caps the runtime context at OLLAMA_CONTEXT_LENGTH (4096 by default) and
-         * ignores a per-request num_ctx on its OpenAI endpoint, so hax can't widen it — a
-         * prompt near that size truncates the reply to "length". Point the user at the only
-         * real fix. */
+        /* The OpenAI endpoint reads prior reasoning only from `reasoning`. */
+        .reasoning_roundtrip = "reasoning",
+        /* The OpenAI endpoint ignores a per-request num_ctx, so hax can't widen the context;
+         * point the user at the server-side settings. */
         .length_hint = "ollama's context window may be too small for the prompt — "
                        "restart `ollama serve` with a larger OLLAMA_CONTEXT_LENGTH "
-                       "(e.g. 16384), or raise num_ctx on the model",
+                       "(e.g. 65536), or raise num_ctx on the model",
         /* ollama's thinking is a per-model toggle/budget, not a categorical effort, and its
          * local models aren't the hosted ones the catalog describes: no effort ladder, no
          * catalog_id. */
@@ -163,11 +178,13 @@ static const struct provider_def DEFS[] = {
     {
         .id = "openai-compatible",
         .unconfigured_reason = "HAX_OPENAI_BASE_URL not set",
+        .offer_once_configured = 1,
     },
     {
         .id = "anthropic-compatible",
         .api = "anthropic-messages",
         .unconfigured_reason = "HAX_ANTHROPIC_BASE_URL not set",
+        .offer_once_configured = 1,
     },
     {
         .id = "mock",
@@ -206,9 +223,8 @@ static const struct provider_def *const *config_defs(size_t *out_count)
             } else if (!shipped_find(names[i])) {
                 struct provider_def *def = xcalloc(1, sizeof(*def));
                 def->id = xstrdup(names[i]); /* process-lifetime; the registry never frees it */
-                /* A shipped def curates its catalog identity or absence; a config-only def
-                 * defaults to its own name. */
-                def->catalog_id = def->id;
+                /* No catalog identity until providers.<name>.catalog_id names one: a local
+                 * server or proxy must not reach models.dev or inherit a namesake's prices. */
                 defs[count++] = def;
             }
             free(names[i]);
@@ -244,6 +260,26 @@ const char *provider_display_name(const struct provider_def *def)
     if (configured)
         return configured;
     return def->display_name ? def->display_name : def->id;
+}
+
+const char *provider_catalog_id(const struct provider_def *def)
+{
+    char *key = xasprintf("providers.%s.catalog_id", def->id);
+    const char *configured = config_str(key);
+    free(key);
+    if (configured)
+        return *configured ? configured : NULL;
+    return def->catalog_id;
+}
+
+int provider_offered(const struct provider_def *def)
+{
+    if (!def->offer_once_configured)
+        return 1;
+    char *key = xasprintf("providers.%s.base_url", def->id);
+    int configured = config_str_nonempty(key) != NULL;
+    free(key);
+    return configured;
 }
 
 void provider_list_names(FILE *out)
@@ -282,7 +318,7 @@ const struct provider_def *provider_default(void)
     return count ? defs[0] : NULL;
 }
 
-struct provider *provider_construct(const struct provider_def *def)
+struct provider *provider_construct_unwarmed(const struct provider_def *def)
 {
     struct provider *provider = def->construct ? def->construct(def) : http_provider_new(def);
     if (!provider)
@@ -291,8 +327,15 @@ struct provider *provider_construct(const struct provider_def *def)
     char *key = xasprintf("providers.%s.sort_models", def->id);
     provider->keep_model_order = !config_bool_or(key, 1);
     free(key);
-    /* Warm metadata for the model the provider will serve first; harmless without a probe
-     * hook. */
+    return provider;
+}
+
+struct provider *provider_construct(const struct provider_def *def)
+{
+    struct provider *provider = provider_construct_unwarmed(def);
+    if (!provider)
+        return NULL;
+    /* Warming does nothing for a provider without a probe hook. */
     const char *configured_model = config_str("model");
     model_meta_refresh(provider, configured_model && *configured_model ? configured_model
                                                                        : provider->default_model);
