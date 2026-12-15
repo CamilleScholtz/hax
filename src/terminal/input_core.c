@@ -125,6 +125,7 @@ void input_core_set_buffer(struct input *in, const char *text)
     in->buf[len] = '\0';
     in->len = len;
     in->cursor = len;
+    in->goal_set = 0;
 }
 
 void input_core_insert(struct input *in, const char *bytes, size_t len)
@@ -722,6 +723,81 @@ void input_core_compute_layout(const char *buf, size_t len, size_t cursor, int p
                                int columns, struct input_layout *out)
 {
     input_core_render(buf, len, cursor, prompt_width, prompt_width, columns, NULL, NULL, out);
+}
+
+static void vertical_layout(const struct input *in, size_t cursor, int *prompt_width,
+                            int *continuation_column, struct input_layout *layout)
+{
+    *prompt_width = input_core_prompt_width(in->prompt ? in->prompt : "");
+    *continuation_column = in->continuation_at_column_zero ? 0 : *prompt_width;
+    input_core_render(in->buf, in->len, cursor, *prompt_width, *continuation_column,
+                      in->display_columns, NULL, NULL, layout);
+}
+
+/* The last codepoint boundary on displayed `row` at or before `column`. Layout positions are
+ * ordered by byte offset, so search the existing renderer rather than duplicating its word
+ * wrapping. */
+static size_t offset_at(const struct input *in, int row, int column)
+{
+    int prompt_width, continuation_column;
+    struct input_layout layout;
+    vertical_layout(in, 0, &prompt_width, &continuation_column, &layout);
+    int indent = row == 0 ? prompt_width : continuation_column;
+    if (column < indent)
+        column = indent;
+
+    size_t low = 0, high = in->len + 1;
+    while (low < high) {
+        size_t middle = low + (high - low) / 2;
+        input_core_render(in->buf, in->len, middle, prompt_width, continuation_column,
+                          in->display_columns, NULL, NULL, &layout);
+        if (layout.cursor_row < row || (layout.cursor_row == row && layout.cursor_col <= column))
+            low = middle + 1;
+        else
+            high = middle;
+    }
+    size_t target = low ? low - 1 : 0;
+    size_t offset = 0;
+    while (offset < target) {
+        size_t next = utf8_next(in->buf, in->len, offset);
+        if (next > target)
+            break;
+        offset = next;
+    }
+    return offset;
+}
+
+static void place_at_goal(struct input *in, int row, int column)
+{
+    in->cursor = offset_at(in, row, column);
+    in->goal_set = 1;
+    in->goal_column = column;
+    in->goal_cursor = in->cursor;
+    in->goal_len = in->len;
+}
+
+void input_core_move_vertical(struct input *in, int direction)
+{
+    int prompt_width, continuation_column;
+    struct input_layout layout;
+    vertical_layout(in, in->cursor, &prompt_width, &continuation_column, &layout);
+    int keep_goal = in->goal_set && in->goal_cursor == in->cursor && in->goal_len == in->len;
+    int column = keep_goal ? in->goal_column : layout.cursor_col;
+    int row = layout.cursor_row + direction;
+
+    if (row < 0) {
+        size_t hist_pos = in->hist_pos;
+        input_core_history_prev(in);
+        /* Land on the recalled entry's first row, so repeated Up keeps walking history. */
+        if (in->hist_pos != hist_pos)
+            place_at_goal(in, 0, column);
+        return;
+    }
+    if (row >= layout.total_rows) {
+        input_core_history_next(in);
+        return;
+    }
+    place_at_goal(in, row, column);
 }
 
 struct render_window {
