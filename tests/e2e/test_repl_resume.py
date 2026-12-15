@@ -34,18 +34,18 @@ def test_shows_recorded_limit() -> None:
     )
     resumed.expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
         ── resumed · ctrl-o for full history ──
 
-        ▌ hi
+        ┃ hi
 
         Hello back.
 
         {*} · 5k / 50k (10%)
 
-        ❯
+        ┃
         """
     )
 

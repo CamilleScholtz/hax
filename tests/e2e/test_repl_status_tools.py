@@ -16,17 +16,17 @@ def test_stays_up_while_a_collapsed_tool_runs() -> None:
         """
     )
     os.mkfifo(term.workdir / "fifo")
-    term.wait_for("❯")
+    term.wait_for("try /help")
     term.type("go")
     term.send("Enter")
     term.expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ▌ go
+        ┃ go
 
-        [bash] cat fifo
+        ┃ bash cat fifo
 
         {*}...
         """
@@ -45,19 +45,19 @@ def test_stays_below_a_running_tools_output() -> None:
         """
     )
     os.mkfifo(term.workdir / "fifo")
-    term.wait_for("❯")
+    term.wait_for("try /help")
     term.type("go")
     term.send("Enter")
     term.expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ▌ go
+        ┃ go
 
-        [bash] seq 2; read -r a < fifo; seq 3 4; echo; read -r a < fifo
-        ┌ 1
-        ╵ 2
+        ┃ bash seq 2; read -r a < fifo; seq 3 4; echo; read -r a < fifo
+        ┃ 1
+        ┃ 2
 
         {*}...
         """
@@ -66,16 +66,16 @@ def test_stays_below_a_running_tools_output() -> None:
     term.write_fifo(term.workdir / "fifo", "next\n")
     term.expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ▌ go
+        ┃ go
 
-        [bash] seq 2; read -r a < fifo; seq 3 4; echo; read -r a < fifo
-        ┌ 1
-        │ 2
-        │ 3
-        ╵ 4
+        ┃ bash seq 2; read -r a < fifo; seq 3 4; echo; read -r a < fifo
+        ┃ 1
+        ┃ 2
+        ┃ 3
+        ┃ 4
 
         {*}...
         """
@@ -83,22 +83,22 @@ def test_stays_below_a_running_tools_output() -> None:
     term.write_fifo(term.workdir / "fifo", "next\n")
     term.expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ▌ go
+        ┃ go
 
-        [bash] seq 2; read -r a < fifo; seq 3 4; echo; read -r a < fifo
-        ┌ 1
-        │ 2
-        │ 3
-        └ 4
+        ┃ bash seq 2; read -r a < fifo; seq 3 4; echo; read -r a < fifo
+        ┃ 1
+        ┃ 2
+        ┃ 3
+        ┃ 4
 
         Done.
 
         {*}s
 
-        ❯
+        ┃
         """
     )
 
@@ -121,35 +121,35 @@ def test_coalesces_reads_around_the_status_row() -> None:
     )
     (term.workdir / "a.txt").write_text("a\n")
     (term.workdir / "b.txt").write_text("b\n")
-    term.wait_for("❯")
+    term.wait_for("try /help")
     term.type("go")
     term.send("Enter")
     term.expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ▌ go
+        ┃ go
 
-        [read] a.txt
+        ┃ read a.txt
 
         {*}...
         """
     )
     term.expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ▌ go
+        ┃ go
 
-        [read] a.txt, b.txt
+        ┃ read a.txt, b.txt
 
         Done.
 
         {*}s
 
-        ❯
+        ┃
         """
     )
 

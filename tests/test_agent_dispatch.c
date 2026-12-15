@@ -6,15 +6,20 @@
 
 #include "agent_core.h"
 #include "agent_dispatch.h"
+#include "config.h"
 #include "harness.h"
 #include "item.h"
 #include "output.h"
 #include "tool.h"
 #include "xalloc.h"
+#include "render/ctrl_strip.h"
 #include "render/disp.h"
 #include "render/footer.h"
 #include "render/render_ctx.h"
 #include "system/locale.h"
+#include "terminal/ansi.h"
+#include "terminal/theme.h"
+#include "text/width.h"
 
 static char *run_mode_probe(const char *args_json, struct tool_run_ctx *ctx)
 {
@@ -49,16 +54,18 @@ static const struct tool TOOL_TAIL_PROBE = {
     .display = {.preview_mode = TOOL_PREVIEW_HEAD_TAIL},
 };
 
+static const struct tool TOOL_HEADER_PROBE = {
+    .def = {.name = "bash"},
+    .display = {.arg_name = "command", .header_rows = 3},
+};
+
 static const struct tool TOOL_READ_STUB = {
     .def = {.name = "read"},
     .display = {.arg_name = "path"},
 };
 
 static const struct tool *const TOOLS[] = {
-    &TOOL_WRITE,
-    &TOOL_MODE_PROBE,
-    &TOOL_TAIL_PROBE,
-    &TOOL_READ_STUB,
+    &TOOL_HEADER_PROBE, &TOOL_WRITE, &TOOL_MODE_PROBE, &TOOL_TAIL_PROBE, &TOOL_READ_STUB,
 };
 
 /* ---- stdout capture (freopen → regular file, so isatty()→0 and the
@@ -217,6 +224,38 @@ static void test_hidden_tail_not_displayed_by_fallback(void)
     item_free(&call);
 }
 
+static void test_wrapped_header_has_sidebar_on_every_row(void)
+{
+    struct item call = {
+        .kind = ITEM_TOOL_CALL,
+        .tool_name = (char *)"bash",
+        .tool_arguments_json =
+            (char
+                 *)"{\"command\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+    };
+    struct render_ctx render = {0};
+    config_set_override("display_width", "20");
+    cap_reset();
+    render_tool_call_header(&render, &call);
+    config_set_override("display_width", NULL);
+    const char *raw = cap_read();
+    char *plain = ctrl_strip_dup(raw);
+    EXPECT(strstr(plain, "┃ bash aaaaaaaaaaaaa\n┃ aaaaaaaaaaaaaaaaaa\n┃ aaaaaaaaaaaaaaa...\n") !=
+           NULL);
+    char *next = NULL;
+    int rows = 0;
+    for (char *row = strtok_r(plain, "\n", &next); row; row = strtok_r(NULL, "\n", &next)) {
+        EXPECT(display_cells(row) <= 20);
+        EXPECT(strncmp(row, "┃ ", strlen("┃ ")) == 0);
+        rows++;
+    }
+    EXPECT(rows == 3);
+    char *continuation = xasprintf("%s┃ %s%s", theme_open(THEME_CHROME), ANSI_RESET, ANSI_BOLD);
+    EXPECT(strstr(raw, continuation) != NULL);
+    free(continuation);
+    free(plain);
+}
+
 static void render_collapsed_read(struct render_ctx *render, const char *path)
 {
     struct item call = {
@@ -242,7 +281,7 @@ static void test_collapsed_reads_share_a_row_until_it_is_full(void)
     disp_flush(&render.disp);
 
     char *plain = t_strip_sgr(cap_read());
-    EXPECT_STR_EQ(plain, "[read] src/a.c, src/b.c\n[read] src/some/longer.c");
+    EXPECT_STR_EQ(plain, "┃ read src/a.c, src/b.c\n┃ read src/some/longer.c");
     free(plain);
     unsetenv("HAX_DISPLAY_WIDTH");
 }
@@ -251,6 +290,7 @@ int main(void)
 {
     agent_set_tools(TOOLS, sizeof(TOOLS) / sizeof(TOOLS[0]));
     cap_init();
+    test_wrapped_header_has_sidebar_on_every_row();
     test_blank_content_summary_row_displayed();
     test_control_only_content_summary_row_displayed();
     test_visible_content_shows_preview_not_summary();

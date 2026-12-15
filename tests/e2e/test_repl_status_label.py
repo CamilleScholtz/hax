@@ -17,7 +17,7 @@ def test_says_composing_while_a_table_streams() -> None:
         "text Here is a table:\\n\\n| Name | Value |\\n|---|---|\\n\n" + rows + "end-turn\n",
         extra_env={"HAX_LABEL_SETTLE_MS": "500"},
     )
-    term.wait_for("❯")
+    term.wait_for("try /help")
     term.type("go")
     term.send("Enter")
     term.wait_for("composing...")
@@ -36,20 +36,20 @@ def test_running_tool_label_gives_way_when_the_model_resumes() -> None:
         extra_env={"HAX_LABEL_SETTLE_MS": "1000"},
     )
     os.mkfifo(term.workdir / "fifo")
-    term.wait_for("❯")
+    term.wait_for("try /help")
     term.type("go")
     term.send("Enter")
-    term.wait_for("[bash] running...")
+    term.wait_for("bash running...")
     term.write_fifo(term.workdir / "fifo", "done\n")
     # Half the settle time, so a label that gave way only after settling would fail this.
     term.expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ▌ go
+        ┃ go
 
-        [bash] cat fifo
+        ┃ bash cat fifo
 
         {*} working...
         """,

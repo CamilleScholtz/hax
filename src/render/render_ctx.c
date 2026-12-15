@@ -227,7 +227,7 @@ void render_tool_call_start(struct render_ctx *render, const char *tool_name)
     /* One key for every call keeps the label up across a batch, which supported providers stream
      * sequentially. */
     char label[64];
-    snprintf(label, sizeof(label), "[%s] composing...", tool_name);
+    snprintf(label, sizeof(label), "%s composing...", tool_name);
     footer_request_label(render->footer, "compose", label);
 }
 
@@ -236,7 +236,7 @@ void render_tool_running(struct render_ctx *render, const char *tool_name)
     /* Keyed by tool, so a batch of calls to one tool keeps the label up. */
     char label[64];
     char key[32];
-    snprintf(label, sizeof(label), "[%s] running...", tool_name);
+    snprintf(label, sizeof(label), "%s running...", tool_name);
     snprintf(key, sizeof(key), "run:%s", tool_name);
     footer_request_label(render->footer, key, label);
 }

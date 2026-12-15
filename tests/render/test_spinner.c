@@ -1,19 +1,37 @@
 /* SPDX-License-Identifier: MIT */
+#include <stdlib.h>
 #include <string.h>
 
 #include "buf.h"
 #include "harness.h"
+#include "render/ctrl_strip.h"
 #include "render/spinner.h"
 #include "system/locale.h"
 #include "terminal/ansi.h"
+#include "terminal/theme.h"
+#include "text/width.h"
 
-#define BRAILLE_PREFIX "\xE2\xA0"
-
-static void test_glyph_is_one_braille_codepoint(void)
+static void test_glyph_pulses_in_brightness(void)
 {
-    const char *glyph = spinner_glyph_now();
-    EXPECT(strncmp(glyph, BRAILLE_PREFIX, 2) == 0);
-    EXPECT(glyph[3] == '\0');
+    const char *frames[] = {
+        ANSI_BOLD_OFF ANSI_DIM "•" ANSI_BOLD_OFF,
+        ANSI_BOLD_OFF "•",
+        ANSI_BOLD_OFF ANSI_BOLD "•" ANSI_BOLD_OFF,
+        ANSI_BOLD_OFF "•",
+    };
+    for (long i = 0; i < 4; i++) {
+        const char *glyph = spinner_glyph_at(i * SPINNER_FRAME_INTERVAL_MS);
+        EXPECT_STR_EQ(glyph, frames[i]);
+        char *visible = ctrl_strip_dup(glyph);
+        EXPECT_STR_EQ(visible, "•");
+        EXPECT(display_cells(visible) == SPINNER_GLYPH_COLS);
+        free(visible);
+        EXPECT_STR_EQ(
+            spinner_glyph_at(i * SPINNER_FRAME_INTERVAL_MS + SPINNER_FRAME_INTERVAL_MS - 1),
+            frames[i]);
+    }
+    EXPECT_STR_EQ(spinner_glyph_at(4 * SPINNER_FRAME_INTERVAL_MS), frames[0]);
+    EXPECT_STR_EQ(spinner_glyph_at(-1), frames[0]);
 }
 
 static void test_status_shows_glyph_and_label(void)
@@ -21,7 +39,7 @@ static void test_status_shows_glyph_and_label(void)
     struct buf row;
     buf_init(&row);
     int cells = spinner_format_status(&row, "*", "working...", 0, 80);
-    EXPECT_STR_EQ(row.data, ANSI_DIM "* working..." ANSI_RESET);
+    EXPECT_STR_EQ(row.data, ANSI_CYAN "*" ANSI_RESET ANSI_DIM " working..." ANSI_RESET);
     EXPECT(cells == 12);
     buf_free(&row);
 }
@@ -142,19 +160,20 @@ static void test_label_gives_way_to_another_request_through_default(void)
     struct spinner_label label;
     settle_thinking(&label);
 
-    EXPECT(spinner_label_request(&label, "compose", "[bash] composing...", SHOWN_AT_MS + 1));
+    EXPECT(spinner_label_request(&label, "compose", "bash composing...", SHOWN_AT_MS + 1));
     EXPECT_STR_EQ(label.text, "working...");
     spinner_label_settle(&label, SHOWN_AT_MS + SPINNER_LABEL_SETTLE_MS);
     EXPECT_STR_EQ(label.text, "working...");
     spinner_label_settle(&label, SHOWN_AT_MS + 1 + SPINNER_LABEL_SETTLE_MS);
-    EXPECT_STR_EQ(label.text, "[bash] composing...");
+    EXPECT_STR_EQ(label.text, "bash composing...");
     spinner_label_free(&label);
 }
 
 int main(void)
 {
     locale_init_utf8();
-    test_glyph_is_one_braille_codepoint();
+    EXPECT(theme_set("ansi") == 0);
+    test_glyph_pulses_in_brightness();
     test_status_shows_glyph_and_label();
     test_status_shows_elapsed_time_only_for_long_waits();
     test_status_fits_its_budget();

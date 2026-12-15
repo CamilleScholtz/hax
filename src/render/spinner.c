@@ -8,6 +8,7 @@
 #include "xalloc.h"
 #include "system/clock.h"
 #include "terminal/ansi.h"
+#include "terminal/theme.h"
 #include "text/fmt.h"
 #include "text/width.h"
 
@@ -17,18 +18,24 @@
 #define DEFAULT_LABEL_KEY "working"
 
 static const char *const SPINNER_FRAMES[] = {
-    "\xE2\xA0\x8B", "\xE2\xA0\x99", "\xE2\xA0\xB9", "\xE2\xA0\xB8", "\xE2\xA0\xBC",
-    "\xE2\xA0\xB4", "\xE2\xA0\xA6", "\xE2\xA0\xA7", "\xE2\xA0\x87", "\xE2\xA0\x8F",
+    ANSI_BOLD_OFF ANSI_DIM "•" ANSI_BOLD_OFF,
+    ANSI_BOLD_OFF "•",
+    ANSI_BOLD_OFF ANSI_BOLD "•" ANSI_BOLD_OFF,
+    ANSI_BOLD_OFF "•",
 };
 #define SPINNER_FRAME_COUNT (sizeof(SPINNER_FRAMES) / sizeof(SPINNER_FRAMES[0]))
 
-const char *spinner_glyph_now(void)
+const char *spinner_glyph_at(long now_ms)
 {
-    long now_ms = monotonic_ms();
     if (now_ms < 0)
         now_ms = 0;
     size_t frame = (size_t)(now_ms / SPINNER_FRAME_INTERVAL_MS) % SPINNER_FRAME_COUNT;
     return SPINNER_FRAMES[frame];
+}
+
+const char *spinner_glyph_now(void)
+{
+    return spinner_glyph_at(monotonic_ms());
 }
 
 int spinner_format_status(struct buf *out, const char *glyph, const char *label, long elapsed_ms,
@@ -39,9 +46,9 @@ int spinner_format_status(struct buf *out, const char *glyph, const char *label,
         label_budget = 0;
     int cells = 2;
 
-    buf_append_str(out, ANSI_DIM);
+    buf_append_str(out, theme_open(THEME_CHROME));
     buf_append_str(out, glyph);
-    buf_append_str(out, " ");
+    buf_append_str(out, ANSI_RESET ANSI_DIM " ");
 
     if (elapsed_ms >= TIMER_MIN_MS) {
         char duration[32];
