@@ -45,6 +45,7 @@
 #include "terminal/interrupt.h"
 #include "terminal/notify.h"
 #include "terminal/pager.h"
+#include "terminal/program_resume.h"
 #include "terminal/theme.h"
 #include "terminal/ui.h"
 #include "terminal/vt_resolve.h"
@@ -1112,6 +1113,9 @@ int agent_run(struct provider **provider_io, const struct hax_opts *options)
         /* Only a resumable turn gives an empty send a meaning; otherwise
          * the editor keeps swallowing bare Enter. */
         input_set_empty_submit(input, resume_placeholder(state.resume_reason));
+        /* Each prompt reports again, so the record follows /new and /resume and returns after a
+         * stop or an editor gives the terminal back. */
+        program_resume_report(session_log_resume_hint(state.session_log));
         cursor_show();
         /* Rebuilt each iteration so a runtime theme change (/config theme …)
          * recolors the prompt instead of keeping the startup theme's bytes. */
@@ -1287,6 +1291,7 @@ int agent_run(struct provider **provider_io, const struct hax_opts *options)
     }
 
     notify_status(NOTIFY_STATE_CLEAR);
+    program_resume_clear();
     finalize_tasks(&state);
 
     const char *resume_hint = session_log_resume_hint(state.session_log);

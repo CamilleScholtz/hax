@@ -270,6 +270,12 @@ hax tells the terminal whether it is working, waiting for you, done, or failed (
 terminals that show program status can mark the tab that needs you. These reports never include
 your prompts or the model's answers. Set `program_status` to `off` to stop them.
 
+In a terminal that supports program resume (OSC 7577, offered through `OSC7577_TOKEN`), hax also
+records `hax --resume=<id>` and the conversation's directory once the conversation is saved, so a
+tab cut off by a crash or restart reopens into it. Quitting with Ctrl-D withdraws the record. hax
+removes `OSC7577_TOKEN` from its own environment at startup, so the commands and subagents it runs
+cannot record anything in its place.
+
 When hax finishes or stops after the terminal window lost focus, it also rings the bell. Until the
 terminal reports a focus change, hax assumes you are watching, so a terminal that does not report
 focus never rings; tmux reports it only with `set -g focus-events on`. Set `notify` to `bel` to ring
