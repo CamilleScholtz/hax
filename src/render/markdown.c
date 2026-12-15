@@ -466,7 +466,7 @@ enum step_result {
 /* Short and dashed, so a divider does not compete with the text or pass for one of hax's own solid
  * rules. */
 #define HRULE_WIDTH  8
-#define GLYPH_BULLET "\xe2\x80\xa2" /* • list marker */
+#define GLYPH_BULLET "-" /* - list marker */
 
 static void temit(struct md_renderer *m, const char *s, size_t n)
 {
@@ -498,7 +498,7 @@ static void render_hrule(struct md_renderer *m)
 static void emit_bullet(struct md_renderer *m)
 {
     emit_raw(m, ANSI_DIM);
-    emit_text(m, GLYPH_BULLET " ", 4);
+    emit_text(m, GLYPH_BULLET " ", 2);
     emit_raw(m, ANSI_BOLD_OFF); /* SGR 22 closes dim */
 }
 
