@@ -106,8 +106,9 @@ git push --force-with-lease origin camille-meta camille-input camille-bullets ca
 ```
 
 The Homebrew formula (`camillescholtz/formulae/hax`, in the CamilleScholtz/homebrew-formulae
-repo) builds `head` from `origin`'s `camille` branch. After pushing `camille`:
+repo) builds `head` from `origin`'s `camille` branch. After pushing `camille`, rebuild it (Homebrew
+7 dropped `reinstall --HEAD`; `--fetch-HEAD` makes `upgrade` notice the new commit):
 
 ```sh
-brew reinstall --HEAD camillescholtz/formulae/hax
+brew upgrade --fetch-HEAD camillescholtz/formulae/hax
 ```
