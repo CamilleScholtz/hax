@@ -6,6 +6,7 @@
 #include "harness.h"
 #include "render/md_print.h"
 #include "system/locale.h"
+#include "terminal/ansi.h"
 
 static char *print_to_string(const char *text, size_t len, int width)
 {
@@ -86,8 +87,8 @@ static void test_final_line_parses_as_written(void)
     const char *empty_item = "Items:\n\n- \n\n";
     out = print_to_string(empty_item, strlen(empty_item), 40);
     text = visible_text(out);
-    EXPECT(strstr(text, "\xE2\x80\xA2") != NULL); /* the bullet glyph */
-    EXPECT(strchr(text, '-') == NULL);
+    /* The bullet is a hyphen too; only its dim styling tells it apart from a literal "-". */
+    EXPECT(strstr(out, ANSI_DIM "- ") != NULL);
     free(text);
     free(out);
 }
