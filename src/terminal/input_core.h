@@ -44,6 +44,11 @@ struct input {
     size_t len, cap;
     size_t cursor; /* byte offset into buf */
 
+    /* The display column Up/Down aim for. It holds only while the cursor and length are still
+     * what the last vertical move left, so any other motion or edit drops it. */
+    int goal_set, goal_column;
+    size_t goal_cursor, goal_len;
+
     /* history (oldest first); hist_pos == hist_n means "current draft" */
     char **hist;
     size_t hist_n, hist_cap;
@@ -152,6 +157,10 @@ size_t input_core_line_start(const struct input *in);
 size_t input_core_line_end(const struct input *in);
 void input_core_move_left(struct input *in);
 void input_core_move_right(struct input *in);
+/* Move one displayed row (-1 up, +1 down), keeping the column the vertical motion started in.
+ * Past the first row, recall the previous entry with the cursor on its first row; past the last
+ * row, recall the next with the cursor at its end. */
+void input_core_move_vertical(struct input *in, int direction);
 void input_core_move_word_left(struct input *in);
 void input_core_move_word_right(struct input *in);
 void input_core_delete_back(struct input *in);
