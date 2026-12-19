@@ -15,31 +15,31 @@ def test_prompt_response_exit() -> None:
         """,
         extra_env={"HAX_NO_SESSION": "0"},
     )
-    term.wait_for("❯")
+    term.wait_for("try /help")
     term.type("hi")
     term.send("Enter")
     term.expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ▌ hi
+        ┃ hi
 
         Hello from mock
 
         {*}s
 
-        ❯
+        ┃
         """
     )
     term.send("C-d")
     harness.expect(term.wait_exit() == 0, "Ctrl-D on an empty prompt exits 0")
     term.expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ▌ hi
+        ┃ hi
 
         Hello from mock
 
@@ -57,21 +57,21 @@ def test_submit_echo_drops_blank_lines() -> None:
         end-turn
         """
     )
-    term.wait_for("❯")
+    term.wait_for("try /help")
     term.type("hi")
     term.send("C-j", "C-j", "Enter")
     term.expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ▌ hi
+        ┃ hi
 
         Hello from mock
 
         {*}s
 
-        ❯
+        ┃
         """
     )
 
@@ -92,15 +92,15 @@ def test_editor_round_trip() -> None:
     editor.write_text(FAKE_EDITOR)
     editor.chmod(0o755)
     term = harness.Terminal("end-turn", extra_env={"VISUAL": str(editor), "EDITOR": str(editor)})
-    term.wait_for("❯")
+    term.wait_for("try /help")
     term.type("draft")
     term.send("C-g")
     term.expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ❯ draft edited
+        ┃ draft edited
         """
     )
     term.send("C-u")
@@ -108,10 +108,10 @@ def test_editor_round_trip() -> None:
     term.send("C-g")
     term.expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ❯ keep
+        ┃ keep
         """
     )
 

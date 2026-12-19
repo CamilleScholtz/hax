@@ -20,11 +20,8 @@
 
 #define TAIL_RING_CAPACITY 1500
 
-static const char GUTTER_FIRST[] = "\xE2\x94\x8C";  /* ┌ */
-static const char GUTTER_BODY[] = "\xE2\x94\x82";   /* │ */
-static const char GUTTER_LAST[] = "\xE2\x94\x94";   /* └ */
-static const char GUTTER_MARKER[] = "\xE2\x80\xBA"; /* › */
-static const char GUTTER_OPEN[] = "\xE2\x95\xB5";   /* ╵, the newest live row */
+static const char GUTTER_BODY[] = "\xE2\x94\x83";   /* ┃ */
+static const char GUTTER_MARKER[] = "\xE2\x94\x87"; /* ┇, elided output */
 
 struct preview_limits {
     int head_lines;
@@ -121,7 +118,7 @@ static void write_gutter(struct disp *disp, const char *glyph)
 
 void tool_render_write_marker_gutter(struct disp *disp)
 {
-    write_gutter(disp, GUTTER_MARKER);
+    write_gutter(disp, GUTTER_BODY);
 }
 
 /* The one definition of a preview row's look; settled rows and live footer rows share it. */
@@ -132,21 +129,6 @@ static void compose_row(struct buf *out, const char *gutter_glyph, const char *c
     buf_append_str(out, " " ANSI_RESET ANSI_DIM);
     buf_append_str(out, content);
     buf_append_str(out, ANSI_RESET);
-}
-
-static void write_next_row_gutter(struct tool_render *render)
-{
-    write_gutter(render->disp, render->rows_emitted == 0 ? GUTTER_FIRST : GUTTER_BODY);
-}
-
-/* The final newline remains pending, so a carriage return can replace the row's first cell. Raw
- * bytes keep it pending. */
-static void overprint_final_gutter(struct disp *disp, const char *glyph)
-{
-    disp_write_raw(disp, "\r", 1);
-    disp_write_ansi(disp, theme_open(THEME_CHROME_DIM));
-    disp_write_raw(disp, glyph, strlen(glyph));
-    disp_write_ansi(disp, ANSI_RESET);
 }
 
 static char *truncate_slice(const char *bytes, size_t len)
@@ -171,7 +153,6 @@ static size_t live_row_budget(void)
     return terminal_budget < display_budget ? terminal_budget : display_budget;
 }
 
-/* Spinner drawing bypasses disp, so release a pending newline before handing it the view. */
 static void paint_live_rows(struct tool_render *render, const char *const *contents, int count)
 {
     struct buf styled[1 + TAIL_PREVIEW_LINES];
@@ -181,7 +162,7 @@ static void paint_live_rows(struct tool_render *render, const char *const *conte
     for (int row = 0; row < count; row++) {
         char *clipped = truncate_for_display(contents[row], budget);
         buf_init(&styled[row]);
-        compose_row(&styled[row], row == count - 1 ? GUTTER_OPEN : GUTTER_BODY, clipped);
+        compose_row(&styled[row], GUTTER_BODY, clipped);
         rows[row].bytes = styled[row].data;
         rows[row].cells = TOOL_RENDER_GUTTER_COLS + (int)display_cells(clipped);
         free(clipped);
@@ -201,12 +182,13 @@ static void paint_status(struct tool_render *render)
     render->block_open = 1;
 }
 
-static void emit_row(struct tool_render *render, const char *content, size_t len)
+static void emit_row(struct tool_render *render, const char *gutter, const char *content,
+                     size_t len)
 {
     char *truncated = truncate_slice(content, len);
     struct buf row;
     buf_init(&row);
-    compose_row(&row, render->rows_emitted == 0 ? GUTTER_FIRST : GUTTER_BODY, truncated);
+    compose_row(&row, gutter, truncated);
     free(truncated);
     disp_commit_newlines(render->disp);
     disp_write(render->disp, row.data, row.len);
@@ -221,7 +203,7 @@ static void commit_status(struct tool_render *render)
 {
     if (!render->status_visible)
         return;
-    emit_row(render, render->status_line.data ? render->status_line.data : "",
+    emit_row(render, GUTTER_BODY, render->status_line.data ? render->status_line.data : "",
              render->status_line.len);
     render->head_lines_emitted++;
     render->head_bytes_emitted += render->status_line.len + 1;
@@ -230,7 +212,7 @@ static void commit_status(struct tool_render *render)
 
 static void replace_status_with_marker(struct tool_render *render, const char *marker)
 {
-    emit_row(render, marker, strlen(marker));
+    emit_row(render, GUTTER_MARKER, marker, strlen(marker));
     render->status_visible = 0;
 }
 
@@ -312,7 +294,7 @@ static void emit_diff_line(struct tool_render *render, const char *line, size_t 
     /* The tool-call header already identifies the file. */
     if (!render->diff_hunk_started && diff_is_file_header(line, len))
         return;
-    write_next_row_gutter(render);
+    write_gutter(render->disp, GUTTER_BODY);
     disp_write_ansi(render->disp, diff_line_color(line, len, render->diff_hunk_started));
     char *truncated = truncate_slice(line, len);
     disp_write(render->disp, truncated, strlen(truncated));
@@ -565,7 +547,7 @@ static void finalize_head_tail(struct tool_render *render)
     else
         render->status_visible = 0;
     for (int row = 0; row < preview.row_count; row++)
-        emit_row(render, preview.rows[row], strlen(preview.rows[row]));
+        emit_row(render, GUTTER_BODY, preview.rows[row], strlen(preview.rows[row]));
     tail_preview_free(&preview);
 }
 
@@ -613,10 +595,6 @@ void tool_render_finalize(struct tool_render *render)
 
     if (render->mode != TOOL_RENDER_DIFF)
         finalize_capped_preview(render);
-    if (render->rows_emitted >= 2)
-        overprint_final_gutter(render->disp, GUTTER_LAST);
-    else if (render->rows_emitted == 1)
-        overprint_final_gutter(render->disp, GUTTER_MARKER);
     /* The status row replaces the live rows in the frame that settles them. */
     footer_show(render->footer);
     disp_flush(render->disp);

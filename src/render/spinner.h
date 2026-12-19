@@ -7,9 +7,15 @@
 
 struct buf;
 
-#define SPINNER_FRAME_INTERVAL_MS 80
+#define SPINNER_FRAME_INTERVAL_MS 320
+#define SPINNER_GLYPH_COLS        1
 
-/* Return a borrowed, NUL-terminated one-cell UTF-8 glyph selected from monotonic time. */
+/* Return a borrowed SPINNER_GLYPH_COLS-cell glyph for monotonic milliseconds (negative means
+ * zero). The glyph pulses in brightness, so each frame includes SGR intensity controls and leaves
+ * the intensity normal after the glyph. */
+const char *spinner_glyph_at(long now_ms);
+
+/* The glyph for monotonic_ms(). */
 const char *spinner_glyph_now(void);
 
 /* Append the status row: the glyph and the label, prefixed by elapsed_ms once it marks a long wait

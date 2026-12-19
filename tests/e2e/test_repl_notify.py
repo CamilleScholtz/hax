@@ -24,7 +24,7 @@ def test_focus_gates_the_bell() -> None:
         end-turn
         """
     )
-    term.wait_for("❯")
+    term.wait_for("try /help")
     term.record_output()
 
     term.type("go")
@@ -32,16 +32,16 @@ def test_focus_gates_the_bell() -> None:
     # Input sent before the next prompt could be discarded with what arrived during the turn.
     term.expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ▌ go
+        ┃ go
 
         First answer
 
         {*}s
 
-        ❯
+        ┃
         """
     )
 
@@ -60,22 +60,22 @@ def test_focus_gates_the_bell() -> None:
     term.wait_output(DONE + BEL)
     term.expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ▌ go
+        ┃ go
 
         First answer
 
         {*}s
 
-        ▌ again
+        ┃ again
 
         Second answer
 
         {*}s
 
-        ❯
+        ┃
         """
     )
 
@@ -98,7 +98,7 @@ def test_stop_hands_back_the_terminal() -> None:
         end-turn
         """
     )
-    term.wait_for("❯")
+    term.wait_for("try /help")
     term.type("go")
     term.send("Enter")
     term.wait_for("Working")

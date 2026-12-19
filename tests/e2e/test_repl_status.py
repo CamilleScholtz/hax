@@ -16,15 +16,15 @@ def test_stays_below_streaming_text() -> None:
         end-turn
         """
     )
-    term.wait_for("❯")
+    term.wait_for("try /help")
     term.type("go")
     term.send("Enter")
     term.expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ▌ go
+        ┃ go
 
         The first part of an answer, streamed before a pause.
 
@@ -38,15 +38,15 @@ def test_full_width_row_keeps_its_place() -> None:
     term = harness.Terminal(
         "text ```\\n" + "A" * 80 + "\ndelay 200\ntext MARKER\\n```\\n\nend-turn\n"
     )
-    term.wait_for("❯")
+    term.wait_for("try /help")
     term.type("go")
     term.send("Enter")
     term.expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ▌ go
+        ┃ go
 
         """
         + "A" * 80
@@ -55,7 +55,7 @@ def test_full_width_row_keeps_its_place() -> None:
 
         {*}s
 
-        ❯
+        ┃
         """
     )
 
@@ -74,7 +74,7 @@ def test_output_keeps_its_style_across_chunks() -> None:
         """,
         extra_env={"HAX_SHOW_REASONING": "1"},
     )
-    term.wait_for("❯")
+    term.wait_for("try /help")
     term.type("go")
     term.send("Enter")
     term.wait_for("then a second.")

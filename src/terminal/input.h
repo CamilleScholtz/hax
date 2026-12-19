@@ -92,6 +92,14 @@ void input_history_open_tty(struct input *in, const char *path, int persist);
  * `display_columns`. Leave the cursor at column 0 of a fresh row without erasing prior content. */
 void input_render_user_message_to(FILE *out, const char *text, size_t len, int display_columns);
 
+struct buf;
+struct live_region;
+
+/* Append the inclusive visible row range of the editable buffer in live_region form, with prompt
+ * gutters, the ghost hint, and CRLF row breaks. Does not move the cursor or access the terminal. */
+void input_render_edit_rows(struct live_region *region, struct buf *frame, struct input *in,
+                            int first_row, int visible_rows);
+
 /* Return display_width() clamped to the current terminal width. */
 int input_display_cols(void);
 

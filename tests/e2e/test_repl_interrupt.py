@@ -17,7 +17,7 @@ def submit(mock_script: str, fifo: bool = False, **terminal_args: Any) -> harnes
     term = harness.Terminal(mock_script, **terminal_args)
     if fifo:
         os.mkfifo(term.workdir / "fifo")
-    term.wait_for("❯")
+    term.wait_for("try /help")
     term.type("go")
     term.send("Enter")
     return term
@@ -35,23 +35,23 @@ def paused() -> harness.Terminal:
         """,
         fifo=True,
     )
-    term.wait_for("[bash] cat fifo")
+    term.wait_for("┃ bash cat fifo")
     term.send("Escape")
     # The pause must land before the tool finishes, or the turn completes instead of pausing.
     term.wait_for("pausing... (esc again to interrupt)")
     term.write_fifo(term.workdir / "fifo", "unblocked\n")
     term.expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ▌ go
+        ┃ go
 
-        [bash] cat fifo
+        ┃ bash cat fifo
 
         {*}s
 
-        ❯ paused — enter to continue
+        ┃ paused — enter to continue
         """
     )
     return term
@@ -77,29 +77,29 @@ def test_soft_placeholder() -> None:
     )
 
     term.type("x")
-    term.wait_for("❯ x")
+    term.wait_for("┃ x")
     harness.expect("enter to continue" not in term.screen(), "typing replaces the placeholder")
     term.send("BSpace")
-    term.wait_for("❯ paused — enter to continue")
+    term.wait_for("┃ paused — enter to continue")
 
     term.type("/effort")
     term.send("Enter")
     term.expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ▌ go
+        ┃ go
 
-        [bash] cat fifo
+        ┃ bash cat fifo
 
         {*}s
 
-        ▌ /effort
+        ┃ /effort
 
         the mock provider doesn't expose reasoning-effort levels
 
-        ❯ paused — enter to continue
+        ┃ paused — enter to continue
         """
     )
 
@@ -110,12 +110,12 @@ def test_soft_empty_enter_resumes() -> None:
     term.send("Enter")
     term.expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ▌ go
+        ┃ go
 
-        [bash] cat fifo
+        ┃ bash cat fifo
 
         {*}s
 
@@ -123,7 +123,7 @@ def test_soft_empty_enter_resumes() -> None:
 
         {*}s
 
-        ❯
+        ┃
         """
     )
 
@@ -140,10 +140,10 @@ def test_hard_mid_text() -> None:
         ready="Partial answer",
     ).expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ▌ go
+        ┃ go
 
         Partial answer before the interrupt.
 
@@ -151,7 +151,7 @@ def test_hard_mid_text() -> None:
 
         {*}s
 
-        ❯ enter to continue
+        ┃ enter to continue
         """
     )
 
@@ -164,24 +164,24 @@ def test_hard_killed_tool() -> None:
         tool bash {"command":"sleep 30"}
         end-turn
         """,
-        ready="[bash] sleep 30",
+        ready="┃ bash sleep 30",
     ).expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ▌ go
+        ┃ go
 
         Running a slow command.
 
-        [bash] sleep 30
-        › [interrupted]
+        ┃ bash sleep 30
+        ┃ [interrupted]
 
         [interrupted]
 
         {*}s
 
-        ❯ enter to continue
+        ┃ enter to continue
         """
     )
 
@@ -193,22 +193,22 @@ def test_hard_collapsed_tool() -> None:
         tool bash {"command":"cat fifo"}
         end-turn
         """,
-        ready="[bash] cat fifo",
+        ready="┃ bash cat fifo",
         fifo=True,
     ).expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ▌ go
+        ┃ go
 
-        [bash] cat fifo
+        ┃ bash cat fifo
 
         [interrupted]
 
         {*}s
 
-        ❯ enter to continue
+        ┃ enter to continue
         """
     )
 
@@ -226,10 +226,10 @@ def test_hard_undispatched_call() -> None:
         ready="About to run.",
     ).expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ▌ go
+        ┃ go
 
         About to run.
 
@@ -237,7 +237,7 @@ def test_hard_undispatched_call() -> None:
 
         {*}s
 
-        ❯ enter to continue
+        ┃ enter to continue
         """
     )
 
@@ -254,10 +254,10 @@ def test_hard_continue_replays() -> None:
     live = interrupt(script, ready="Partial answer", home=home, workdir=workdir, extra_env=RECORD)
     live.expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ▌ go
+        ┃ go
 
         Partial answer before the interrupt.
 
@@ -265,7 +265,7 @@ def test_hard_continue_replays() -> None:
 
         {*}s
 
-        ❯ enter to continue
+        ┃ enter to continue
         """
     )
     live.send("C-d")
@@ -274,12 +274,12 @@ def test_hard_continue_replays() -> None:
     resumed = harness.Terminal(script, ["--continue"], home=home, workdir=workdir, extra_env=RECORD)
     resumed.expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
         ── resumed · ctrl-o for full history ──
 
-        ▌ go
+        ┃ go
 
         Partial answer before the interrupt.
 
@@ -287,7 +287,7 @@ def test_hard_continue_replays() -> None:
 
         {*}s
 
-        ❯ enter to continue
+        ┃ enter to continue
         """
     )
 

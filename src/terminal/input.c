@@ -317,6 +317,8 @@ struct paint_context {
     struct buf row;
     int row_cells;
     int first_row;
+    const char *prompt;
+    int prompt_width;
 };
 
 static void paint_flush_row(struct paint_context *context)
@@ -338,9 +340,68 @@ static void paint_emit(const struct input_render_event *event, void *user)
     }
     if (event->row > context->first_row)
         paint_flush_row(context);
-    for (int column = 0; column < event->col; column++)
+    /* Editable input repeats its prompt on wrapped and blank rows; a search continuation starts
+     * at column zero and takes no gutter. */
+    int column = 0;
+    if (context->prompt_width > 0 && event->col >= context->prompt_width) {
+        buf_append_str(&context->row, context->prompt);
+        column = context->prompt_width;
+    }
+    for (; column < event->col; column++)
         buf_append(&context->row, " ", 1);
     context->row_cells = event->col;
+}
+
+void input_render_edit_rows(struct live_region *region, struct buf *frame, struct input *in,
+                            int first_row, int visible_rows)
+{
+    int prompt_width = input_core_prompt_width(in->prompt);
+    int continuation_column = in->continuation_at_column_zero ? 0 : prompt_width;
+    struct input_layout layout;
+
+    input_core_render(in->buf, in->len, in->cursor, prompt_width, continuation_column,
+                      in->display_columns, NULL, NULL, &layout);
+    int clipped = visible_rows < layout.total_rows;
+
+    struct paint_context context = {
+        .region = region,
+        .frame = frame,
+        .first_row = first_row,
+        .prompt = in->prompt,
+        .prompt_width = prompt_width,
+    };
+    buf_init(&context.row);
+    if (first_row == 0) {
+        buf_append_str(&context.row, in->prompt);
+        context.row_cells = prompt_width;
+    }
+    if (clipped) {
+        input_core_render_window(in->buf, in->len, in->cursor, prompt_width, continuation_column,
+                                 in->display_columns, first_row, first_row + visible_rows - 1,
+                                 paint_emit, &context, NULL);
+    } else {
+        input_core_render(in->buf, in->len, in->cursor, prompt_width, continuation_column,
+                          in->display_columns, paint_emit, &context, NULL);
+    }
+
+    /* Ghost text after the buffer end; the cursor placement that follows lands on top of it. */
+    in->ghost_painted = 0;
+    if (!clipped && layout.end_col < in->display_columns) {
+        char *ghost = input_core_ghost_text(in);
+        if (ghost && *ghost) {
+            char *fitted =
+                truncate_for_display(ghost, (size_t)(in->display_columns - layout.end_col));
+            buf_append_str(&context.row, ANSI_DIM);
+            buf_append_str(&context.row, fitted);
+            buf_append_str(&context.row, ANSI_BOLD_OFF);
+            context.row_cells += (int)display_cells(fitted);
+            in->ghost_painted = 1;
+            free(fitted);
+        }
+        free(ghost);
+    }
+    paint_flush_row(&context);
+    buf_free(&context.row);
 }
 
 /* Omit an indicator that would wrap, because the region counts it as one row. */
@@ -412,39 +473,7 @@ static void paint(struct input *in)
     if (clipped)
         add_clip_indicator(&in->region, &frame, first_row, in->display_columns);
 
-    struct paint_context context = {.region = &in->region, .frame = &frame, .first_row = first_row};
-    buf_init(&context.row);
-    if (first_row == 0) {
-        buf_append_str(&context.row, in->prompt);
-        context.row_cells = prompt_width;
-    }
-    if (clipped) {
-        input_core_render_window(in->buf, in->len, in->cursor, prompt_width, continuation_column,
-                                 in->display_columns, first_row, first_row + visible_rows - 1,
-                                 paint_emit, &context, NULL);
-    } else {
-        input_core_render(in->buf, in->len, in->cursor, prompt_width, continuation_column,
-                          in->display_columns, paint_emit, &context, NULL);
-    }
-
-    /* Ghost text after the buffer end; the cursor placement below lands on top of it. */
-    in->ghost_painted = 0;
-    if (!clipped && layout.end_col < in->display_columns) {
-        char *ghost = input_core_ghost_text(in);
-        if (ghost && *ghost) {
-            char *fitted =
-                truncate_for_display(ghost, (size_t)(in->display_columns - layout.end_col));
-            buf_append_str(&context.row, ANSI_DIM);
-            buf_append_str(&context.row, fitted);
-            buf_append_str(&context.row, ANSI_BOLD_OFF);
-            context.row_cells += (int)display_cells(fitted);
-            in->ghost_painted = 1;
-            free(fitted);
-        }
-        free(ghost);
-    }
-    paint_flush_row(&context);
-    buf_free(&context.row);
+    input_render_edit_rows(&in->region, &frame, in, first_row, visible_rows);
 
     if (clipped)
         add_clip_indicator(&in->region, &frame, layout.total_rows - first_row - visible_rows,
@@ -483,7 +512,7 @@ static void submitted_emit(const struct input_render_event *event, void *user)
         buf_append_str(frame, theme_close(THEME_ACCENT));
         buf_append_str(frame, ANSI_ERASE_LINE "\r\n");
         buf_append_str(frame, theme_open(THEME_ACCENT));
-        buf_append_str(frame, "▌ ");
+        buf_append_str(frame, "┃ ");
     }
 }
 
@@ -493,7 +522,7 @@ static void append_user_message(struct buf *frame, const char *text, size_t len,
     const int body_column = 2;
 
     buf_append_str(frame, theme_open(THEME_ACCENT));
-    buf_append_str(frame, "▌ ");
+    buf_append_str(frame, "┃ ");
     input_core_render(text, len, 0, body_column, body_column, display_columns, submitted_emit,
                       frame, NULL);
     buf_append_str(frame, theme_close(THEME_ACCENT));

@@ -12,25 +12,25 @@ import harness
 def test_command_name() -> None:
     """An ambiguous name extends to the shared prefix, and a completed one shows its arguments."""
     term = harness.Terminal("")
-    term.wait_for("❯")
+    term.wait_for("try /help")
     term.type("/pre")
     term.send("Tab")
     term.expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ❯ /preset [name]
+        ┃ /preset [name]
         """
     )
 
     term.send("Tab")
     term.expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ❯ /preset  /preset /preset-save
+        ┃ /preset  /preset /preset-save
         """
     )
     harness.expect(
@@ -41,19 +41,19 @@ def test_command_name() -> None:
     term.type("-")
     term.expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ❯ /preset-
+        ┃ /preset-
         """
     )
     term.send("Tab")
     term.expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ❯ /preset-save <name> [tint]
+        ┃ /preset-save <name> [tint]
         """
     )
 
@@ -68,41 +68,41 @@ def test_argument_submits() -> None:
         json.dumps({"presets": {"fast": preset, "focus": preset}})
     )
     term = harness.Terminal("", home=home, workdir=workdir)
-    term.wait_for("❯")
+    term.wait_for("try /help")
     term.type("/preset f")
     term.send("Tab", "Tab")
     term.expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ❯ /preset f  fast focus
+        ┃ /preset f  fast focus
         """
     )
 
     term.type("o")
     term.expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ❯ /preset fo
+        ┃ /preset fo
         """
     )
     term.send("Tab")
-    term.wait_for("❯ /preset focus")
+    term.wait_for("┃ /preset focus")
     term.send("Enter")
     term.expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ▌ /preset focus
+        ┃ /preset focus
 
-        ▌ hax [focus] › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax [focus] › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ❯
+        ┃
         """
     )
 

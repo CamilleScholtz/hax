@@ -187,7 +187,7 @@ static void render_json_or_text(FILE *out, const char *text)
 static void render_tool_call(const struct transcript_renderer *renderer, const struct item *item)
 {
     FILE *out = renderer->out;
-    fprintf(out, "%s[%s]%s\n", ansi(renderer, theme_open(THEME_CHROME)),
+    fprintf(out, "%s┃ %s%s\n", ansi(renderer, theme_open(THEME_CHROME)),
             item->tool_name ? item->tool_name : "?", ansi(renderer, ANSI_RESET));
 
     if (item->tool_arguments_json && *item->tool_arguments_json)
@@ -216,7 +216,7 @@ static void render_tools(const struct transcript_renderer *renderer, const struc
 
     render_section_rule(renderer, "tools");
     for (size_t i = 0; i < n_tools; i++) {
-        fprintf(out, "%s[%s]%s\n", ansi(renderer, theme_open(THEME_CHROME)),
+        fprintf(out, "%s┃ %s%s\n", ansi(renderer, theme_open(THEME_CHROME)),
                 tools[i].name ? tools[i].name : "?", ansi(renderer, ANSI_RESET));
         if (tools[i].description) {
             fputs(tools[i].description, out);
