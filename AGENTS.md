@@ -8,6 +8,14 @@ Before preparing an upstream contribution, read [CONTRIBUTING.md](CONTRIBUTING.m
 upstream issues or pull requests, or post comments or reviews, on a contributor's behalf. Prepare
 code, tests, and attributed notes locally; leave the GitHub conversation to the contributor.
 
+## Downstream fork
+
+This checkout is a personal downstream fork of `OleksandrChekhovskyi/hax`. `master` mirrors
+upstream; each local preference is a `camille-<topic>` branch, and `camille` merges them for
+building and installing. Before changing fork behavior or syncing with upstream, use the
+`downstream` skill (`.agents/skills/downstream/SKILL.md` on `camille-meta`). Keep the patch
+surface small and preserve upstream architecture and conventions.
+
 ## Build, test, lint
 
 ```sh
