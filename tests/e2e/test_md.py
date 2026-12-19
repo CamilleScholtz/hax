@@ -65,7 +65,7 @@ def test_terminal_shows_formatted_file() -> None:
         Some bold text with code that wraps
         past the edge.
 
-        • item
+        - item
         """
     )
     heading = next(line for line in term.screen(styles=True).splitlines() if "Notes" in line)
@@ -121,7 +121,7 @@ def test_tall_document_opens_in_pager() -> None:
         paged = re.sub(r"\x1b\[[0-9;]*m", "", (workdir / "paged").read_text())
         harness.expect(
             "Some bold text with code that wraps\npast the edge." in paged
-            and "\u2022 item 20" in paged,
+            and "- item 20" in paged,
             f"the pager gets the document as formatted for the terminal: {paged!r}",
         )
         harness.expect(
@@ -224,7 +224,7 @@ def test_always_formats_piped_output() -> None:
     harness.expect("\x1b[1m" in result.stdout, "the output carries formatting", result)
     harness.expect(
         re.sub(r"\x1b\[[0-9;]*m", "", result.stdout)
-        == "Notes\n\nSome bold text with code that wraps past\nthe edge.\n\n\u2022 item\n",
+        == "Notes\n\nSome bold text with code that wraps past\nthe edge.\n\n- item\n",
         "the text is formatted and wrapped at 40 columns",
         result,
     )

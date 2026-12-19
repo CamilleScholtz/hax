@@ -68,7 +68,7 @@ def test_markdown_renders_only_on_a_terminal() -> None:
         The cap keeps whole paragraphs that run
         past a single line.
 
-        • item
+        - item
 
         raw *text*
         """
