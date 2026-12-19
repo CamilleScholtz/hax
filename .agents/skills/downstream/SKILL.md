@@ -39,6 +39,7 @@ Merge order into `camille` is the order of this table. Keep it current: it is th
 | `camille-bullets` | Rendered Markdown list and reflowed-table bullets are `-` instead of `•`. |
 | `camille-display` | `┃` sidebars on the prompt, banner rows (keeping `hax › provider`), tool headers (`┃ bash cmd`, repeated on wrapped rows), tool output, and the picker selection; editable input repeats `┃` on wrapped and blank rows. Elided tool output uses `┇`. Tool status labels drop brackets (`bash running...`), and the transcript view tags tools as `┃ bash`. The spinner is one `•` pulsing in brightness. The ANSI theme's user accent is yellow. |
 | `camille-resume` | Program resume (OSC 7577, upstream issue #86): with `OSC7577_TOKEN` set, each prompt records a signed `hax --resume=<id>` plus cwd once the session file exists; Ctrl-D clears it, signal exits keep it. `main()` unsets the token before anything runs so children never see it. |
+| `camille-shift-enter` | Shift-Enter sent as `ESC[27;<mod>;13~` or `ESC[13;<mod>u` (as Rex does) inserts a newline. Same patch as the upstream PR from `shift-enter-sequences`, minus its changelog entry; drop it once upstream merges that. |
 
 The default system prompt is upstream's; the fork carries no prompt change.
 
@@ -66,7 +67,7 @@ pushing need the user's go-ahead for this session.
 ```sh
 git fetch upstream origin
 git switch master && git merge --ff-only upstream/master
-for b in camille-meta camille-input camille-bullets camille-display camille-resume; do
+for b in camille-meta camille-input camille-bullets camille-display camille-resume camille-shift-enter; do
     git rebase master "$b" || break
 done
 ```
@@ -84,7 +85,7 @@ may assume upstream's look. `camille-display` in particular owns e2e screen snap
 
 ```sh
 git switch -C camille master
-for b in camille-meta camille-input camille-bullets camille-display camille-resume; do
+for b in camille-meta camille-input camille-bullets camille-display camille-resume camille-shift-enter; do
     git merge --no-ff --no-edit "$b" || break
 done
 make tests && make lint
@@ -102,7 +103,7 @@ Topics and `camille` are rewritten on every sync, so they are pushed with
 
 ```sh
 git push origin master
-git push --force-with-lease origin camille-meta camille-input camille-bullets camille-display camille-resume camille
+git push --force-with-lease origin camille-meta camille-input camille-bullets camille-display camille-resume camille-shift-enter camille
 ```
 
 The Homebrew formula (`camillescholtz/formulae/hax`, in the CamilleScholtz/homebrew-formulae
