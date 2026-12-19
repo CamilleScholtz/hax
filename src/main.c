@@ -21,6 +21,7 @@
 #include "commands/usage.h"
 #include "providers/registry.h"
 #include "system/locale.h"
+#include "terminal/program_resume.h"
 #include "terminal/theme.h"
 #include "transport/ca.h"
 
@@ -187,6 +188,7 @@ static void initialize_run_services(const char *resume_path)
 
 int main(int argc, char **argv)
 {
+    program_resume_init(argv[0]);
     initialize_config();
 
     int result = 1;

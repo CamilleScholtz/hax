@@ -181,6 +181,7 @@ sources = files(
     'src/terminal/live_region.c',
     'src/terminal/notify.c',
     'src/terminal/pager.c',
+    'src/terminal/program_resume.c',
     'src/terminal/picker.c',
     'src/terminal/picker_core.c',
     'src/terminal/sgr.c',
