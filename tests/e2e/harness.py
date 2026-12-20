@@ -83,7 +83,7 @@ def hermetic_env(home: Path) -> dict[str, str]:
     env = {
         key: value
         for key, value in os.environ.items()
-        if not key.startswith(("HAX_", "XDG_"))
+        if not key.startswith(("HAX_", "XDG_", "OSC7577_"))
         and not key.endswith("_API_KEY")
         and key not in ("PAGER", "LESS")
     }
