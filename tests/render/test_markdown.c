@@ -23,15 +23,15 @@
 #define LNK      ANSI_UNDERLINE     /* \x1b[4m — bare URL (ansi theme) */
 #define LNK_OFF  ANSI_UNDERLINE_OFF /* \x1b[24m */
 #define URL(u)   LNK ANSI_HYPERLINK_OPEN u ANSI_STRING_TERMINATOR u ANSI_HYPERLINK_END LNK_OFF
-#define ERASE    ANSI_ERASE_LINE         /* \x1b[K */
-#define CUB(n)   "\x1b[" #n "D"          /* cursor back n columns (retro-wrap) */
-#define BUL      DIM "\xe2\x80\xa2 " OFF /* dim "• " bullet */
-#define EMD      "\xe2\x80\x94"          /* — em dash */
-#define HRULE    DIM "--------" OFF      /* thematic break divider */
-#define HL       "\xe2\x94\x80"          /* ─ table rule */
-#define VB       "\xe2\x94\x82"          /* │ table column separator */
-#define CR       "\xe2\x94\xbc"          /* ┼ table underline crossing */
-#define TSEP     " " DIM VB OFF " "      /* dim " │ " column separator */
+#define ERASE    ANSI_ERASE_LINE    /* \x1b[K */
+#define CUB(n)   "\x1b[" #n "D"     /* cursor back n columns (retro-wrap) */
+#define BUL      DIM "- " OFF       /* dim "- " bullet */
+#define EMD      "\xe2\x80\x94"     /* — em dash */
+#define HRULE    DIM "--------" OFF /* thematic break divider */
+#define HL       "\xe2\x94\x80"     /* ─ table rule */
+#define VB       "\xe2\x94\x82"     /* │ table column separator */
+#define CR       "\xe2\x94\xbc"     /* ┼ table underline crossing */
+#define TSEP     " " DIM VB OFF " " /* dim " │ " column separator */
 
 /* Collect output as one byte stream, so tests compare escapes and content together. */
 static void capture(const char *bytes, size_t n, int is_raw, void *user)
@@ -2177,10 +2177,7 @@ static char *expected_list_content(const char *input)
     size_t n = 0;
     /* Unordered bullet: replace marker with bullet glyph (no leading spaces). */
     if ((*p == '-' || *p == '*' || *p == '+') && p[1] == ' ') {
-        /* bullet glyph U+2022 = \xe2\x80\xa2 */
-        buf[n++] = '\xe2';
-        buf[n++] = '\x80';
-        buf[n++] = '\xa2';
+        buf[n++] = '-';
         p += 2; /* skip marker + space */
     } else if (*p >= '0' && *p <= '9') {
         /* Ordered: keep digits + delimiter verbatim. */
@@ -2310,7 +2307,7 @@ static void test_wrap_long_word_overflow(void)
 
 static void test_wrap_list_indent(void)
 {
-    /* Bullet list: continuation row indents under the marker. The marker ("• ") is 2 cells, so
+    /* Bullet list: continuation row indents under the marker. The marker ("- ") is 2 cells, so
      * continuation rows carry a 2-cell hanging indent and wrap at wrap_width (20) like the first
      * row. */
     char *got = render_wrap("* alpha beta gamma delta epsilon zeta", 20);
