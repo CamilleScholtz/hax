@@ -77,50 +77,50 @@ def test_toggle_only_model() -> None:
     serves one model, so the effort picker was all /model would show."""
     with LlamaServer({"local": TOGGLE_PROPS}) as server:
         term = harness.Terminal("", extra_env=server.env)
-        term.wait_for("❯")
+        term.wait_for("try /help")
 
         term.type("/effort")
-        term.wait_for("❯ /effort")
+        term.wait_for("┃ /effort")
         term.send("Enter")
         term.expect_screen(
             """
-            ▌ hax › llama.cpp · local
-            ▌ ctrl-d quit · try /help
+            ┃ hax › llama.cpp · local
+            ┃ ctrl-d quit · try /help
 
-            ▌ /effort
+            ┃ /effort
 
             select reasoning effort
 
             ⌕ type to search 2 items
 
-            → default
+            ┃ default
               none
 
               Let the provider choose the reasoning effort
             """
         )
         term.send("Down", "Enter")
-        term.wait_for("❯")
+        term.wait_for("· none")
 
         term.type("/model")
-        term.wait_for("❯ /model")
+        term.wait_for("┃ /model")
         term.send("Enter")
         term.expect_screen(
             """
-            ▌ hax › llama.cpp · local
-            ▌ ctrl-d quit · try /help
+            ┃ hax › llama.cpp · local
+            ┃ ctrl-d quit · try /help
 
-            ▌ /effort
+            ┃ /effort
 
-            ▌ hax › llama.cpp · local · none
-            ▌ ctrl-d quit · try /help
+            ┃ hax › llama.cpp · local · none
+            ┃ ctrl-d quit · try /help
 
-            ▌ /model
+            ┃ /model
 
-            ▌ hax › llama.cpp · local · none
-            ▌ ctrl-d quit · try /help
+            ┃ hax › llama.cpp · local · none
+            ┃ ctrl-d quit · try /help
 
-            ❯
+            ┃
             """
         )
 
@@ -131,26 +131,26 @@ def test_router_pick_offers_its_levels() -> None:
     models = {"toggle": TOGGLE_PROPS, "levels": LEVELS_PROPS}
     with LlamaServer(models, router=True) as server:
         term = harness.Terminal("", extra_env={**server.env, "HAX_MODEL": "toggle"})
-        term.wait_for("❯")
+        term.wait_for("try /help")
 
         term.type("/model")
-        term.wait_for("❯ /model")
+        term.wait_for("┃ /model")
         term.send("Enter")
         term.wait_for("select a model")
         term.type("levels")
         term.send("Enter")
         term.expect_screen(
             """
-            ▌ hax › llama.cpp · toggle
-            ▌ ctrl-d quit · try /help
+            ┃ hax › llama.cpp · toggle
+            ┃ ctrl-d quit · try /help
 
-            ▌ /model
+            ┃ /model
 
             select reasoning effort
 
             ⌕ type to search 4 items
 
-            → default
+            ┃ default
               none
               low
               high

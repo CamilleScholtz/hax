@@ -12,7 +12,7 @@ import harness
 def test_prompt_rewraps() -> None:
     """A prompt whose rows rewrap repaints cleanly after the terminal narrows."""
     term = harness.Terminal("")
-    term.wait_for("❯")
+    term.wait_for("try /help")
     term.type(
         "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike "
         "november oscar papa quebec romeo sierra tango"
@@ -24,11 +24,11 @@ def test_prompt_rewraps() -> None:
     # tmux keeps the cursor row as the prompt's rows rewrap, scrolling the banner away.
     term.expect_screen(
         """
-        ❯ alpha bravo charlie delta
-          echo foxtrot golf hotel
-          india juliet kilo lima mike
-          november oscar papa quebec
-          romeo sierra tangoX
+        ┃ alpha bravo charlie delta
+        ┃ echo foxtrot golf hotel
+        ┃ india juliet kilo lima mike
+        ┃ november oscar papa quebec
+        ┃ romeo sierra tangoX
         """
     )
 
@@ -36,7 +36,7 @@ def test_prompt_rewraps() -> None:
 def test_caret_at_row_end_survives_exact_width_resize() -> None:
     """Narrowing to exactly the caret row's width leaves the rows above the prompt intact."""
     term = harness.Terminal("")
-    term.wait_for("❯")
+    term.wait_for("try /help")
     # After the 2-cell prompt, these 28 characters fill 30 cells with the caret just past them.
     term.type("abcdefghijklmnopqrstuvwxyz12")
     term.wait_for("z12")
@@ -45,11 +45,11 @@ def test_caret_at_row_end_survives_exact_width_resize() -> None:
     term.send("C-a")
     term.expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ❯ abcdefghijklmnopqrstuvwxyz1
-          2
+        ┃ abcdefghijklmnopqrstuvwxyz1
+        ┃ 2
         """
     )
 
@@ -67,7 +67,7 @@ def test_picker_rewraps() -> None:
     }
     (config_dir / "config.json").write_text(json.dumps({"presets": presets}))
     term = harness.Terminal("", home=home, workdir=workdir)
-    term.wait_for("❯")
+    term.wait_for("try /help")
     term.type("/preset")
     term.send("Enter")
     term.wait_for("charlie")
@@ -77,14 +77,14 @@ def test_picker_rewraps() -> None:
     # tmux keeps the cursor row as the picker's rows rewrap, scrolling the banner away.
     term.expect_screen(
         """
-        ▌ /preset
+        ┃ /preset
 
         select a preset
 
         ⌕ type to search 3 items
 
           alpha  mock · alpha-model-with-a-deli…
-        → bravo  mock · bravo-model-with-a-deli…
+        ┃ bravo  mock · bravo-model-with-a-deli…
           charlie  mock · charlie-model-with-a-…
         """
     )
@@ -92,9 +92,9 @@ def test_picker_rewraps() -> None:
     term.send("Escape")
     term.expect_screen(
         """
-        ▌ /preset
+        ┃ /preset
 
-        ❯
+        ┃
         """
     )
 
@@ -108,7 +108,7 @@ def test_status_row_survives_exact_width_resize() -> None:
         end-turn
         """
     )
-    term.wait_for("❯")
+    term.wait_for("try /help")
     term.type("go")
     term.send("Enter")
     term.wait_for("working...")
@@ -122,10 +122,10 @@ def test_status_row_survives_exact_width_resize() -> None:
         time.sleep(0.3)
     term.expect_screen(
         """
-        ▌ hax › mock · mock-model
-        ▌ ctrl-d quit · try /help
+        ┃ hax › mock · mock-model
+        ┃ ctrl-d quit · try /help
 
-        ▌ go
+        ┃ go
 
         {*} working...
         """

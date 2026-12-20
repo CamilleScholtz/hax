@@ -32,7 +32,7 @@ static const char *tool_name(const struct item *call)
 
 static int tool_tag_cells(const char *name)
 {
-    return (int)display_cells(name) + 3; /* "[name] " */
+    return (int)display_cells(name) + 3; /* "┃ name " */
 }
 
 enum tool_preview_mode tool_call_preview_mode(const struct item *call)
@@ -173,16 +173,29 @@ static void write_tool_header(struct disp *disp, const struct item *call)
 
     disp_block_separator(disp);
     disp_write_ansi(disp, theme_open(THEME_CHROME));
-    disp_printf(disp, "[%s]", name);
+    disp_printf(disp, "┃ %s", name);
     disp_write_ansi(disp, ANSI_RESET);
 
     if (text.argument) {
         int rows = !text.raw && tool->display.header_rows > 0 ? tool->display.header_rows : 1;
-        char *layout = header_text_layout(&text, first_row_cells, row_budget(terminal_width), rows);
+        char *layout = header_text_layout(
+            &text, first_row_cells, row_budget(terminal_width - TOOL_RENDER_GUTTER_COLS), rows);
         disp_putc(disp, ' ');
-        disp_write_ansi(disp, text.raw ? ANSI_DIM : ANSI_BOLD);
-        disp_write(disp, layout, strlen(layout));
-        disp_write_ansi(disp, ANSI_RESET);
+        const char *row = layout;
+        for (;;) {
+            const char *end = strchr(row, '\n');
+            disp_write_ansi(disp, text.raw ? ANSI_DIM : ANSI_BOLD);
+            disp_write(disp, row, end ? (size_t)(end - row) : strlen(row));
+            disp_write_ansi(disp, ANSI_RESET);
+            if (!end)
+                break;
+            disp_putc(disp, '\n');
+            disp_commit_newlines(disp);
+            disp_write_ansi(disp, theme_open(THEME_CHROME));
+            disp_write(disp, "┃ ", strlen("┃ "));
+            disp_write_ansi(disp, ANSI_RESET);
+            row = end + 1;
+        }
         free(layout);
         write_header_extra(disp, &text);
     }
@@ -202,7 +215,7 @@ static void write_collapsed_header(struct disp *disp, const struct item *call,
     char *layout = header_text_layout(text, row_cells, row_cells, 1);
 
     disp_write_ansi(disp, theme_open(THEME_CHROME_DIM));
-    disp_printf(disp, "[%s]", name);
+    disp_printf(disp, "┃ %s", name);
     /* The theme closer may clear intensity, so restore dim for the argument. */
     disp_write_ansi(disp, theme_close(THEME_CHROME_DIM));
     disp_write_ansi(disp, ANSI_DIM);
